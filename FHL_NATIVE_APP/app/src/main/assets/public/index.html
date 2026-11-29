@@ -6288,6 +6288,32 @@ async function syncUserManagementToCloud(){
   }
 }
 
+// Reads the published version and EVERY chunk back from the Firestore server and compares them with the root
+// document, so "synced" is only reported when the whole snapshot is really readable.
+async function verifyBrandsVersionOnServer(versionId, expected){
+  const versionRef = fbBrandsVersionsRef.doc(String(versionId));
+  const versionSnap = await versionRef.get({source:'server'});
+  if(!versionSnap.exists) throw new Error('Published Brands version document is missing');
+  const meta = versionSnap.data() || {};
+  if(meta.status !== 'ready') throw new Error('Published Brands version is not ready');
+  const kinds = { products:Number(meta.productChunkCount || 0), overrides:Number(meta.overrideChunkCount || 0), productFields:Number(meta.productFieldChunkCount || 0), prices:Number(meta.priceChunkCount || 0) };
+  if(expected && (kinds.products !== Number(expected.productChunkCount || 0) || kinds.overrides !== Number(expected.overrideChunkCount || 0) || kinds.productFields !== Number(expected.productFieldChunkCount || 0) || kinds.prices !== Number(expected.priceChunkCount || 0))){
+    throw new Error('Brands version chunk counts do not match what was published');
+  }
+  for(const kind of Object.keys(kinds)){
+    for(let index=0; index<kinds[kind]; index++){
+      const chunkId = brandsChunkId(kind, index);
+      const chunkSnap = await versionRef.collection('chunks').doc(chunkId).get({source:'server'});
+      if(!chunkSnap.exists) throw new Error('Brands chunk missing: ' + chunkId);
+      if(!Array.isArray((chunkSnap.data() || {}).items)) throw new Error('Brands chunk has invalid items: ' + chunkId);
+    }
+  }
+  const rootSnap = await fbBrandsDocRef.get({source:'server'});
+  const root = rootSnap.exists ? (rootSnap.data() || {}) : {};
+  if(String(root.activeVersion || '') !== String(versionId)) throw new Error('Firestore active Brands version was not updated');
+  if(root.status !== 'ready') throw new Error('Firestore Brands root is not ready');
+  return true;
+}
 async function syncBrandsStateToCloudCore(){
   // Cancel any in-flight listener/refresh read before publishing local edits.
   ++brandsRemoteApplyGeneration;
@@ -6388,9 +6414,7 @@ async function syncBrandsStateToCloudCore(){
     throw new Error('Brands cloud changed during publish; newer active version preserved');
   }
   await fbBrandsDocRef.set(Object.assign({ activeVersion:versionId }, versionMeta), {merge:true});
-  const verifiedRoot = await fbBrandsDocRef.get({source:'server'});
-  const verifiedData = verifiedRoot.exists ? (verifiedRoot.data() || {}) : {};
-  if(String(verifiedData.activeVersion || '') !== versionId || verifiedData.status !== 'ready') throw new Error('Brands cloud version was not confirmed');
+  await verifyBrandsVersionOnServer(versionId, versionMeta);
   stockOverrides = mergedOverrides;
   customProducts = mergedProducts;
   productFieldOverrides = mergedProductFields;
@@ -7352,7 +7376,7 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.1.23';
+const APP_VERSION = '6.1.24';
 const UPDATE_CHECK_VERSION = '6.1.2';
 const APP_BUILD = '184';
 const APP_NAME = 'FHL ELECTRONICS';
@@ -10303,7 +10327,16 @@ async function handleImportExcel(fileInput){
       showToast(msg + ' — saved on this device. Cloud sync queued safely' + stage + '.', true);
     }
   }catch(e){
-    showToast("Could not read that Excel file", true);
+    console.error('Brands Excel import failed', e);
+    const failMessage = String((e && e.message) || e || '');
+    if(/firestore|brands|cloud|version|chunk|sync|network|offline|unavailable/i.test(failMessage)){
+      // The file itself was read; only the cloud step failed, so say so and keep the retry queued.
+      markBrandsCloudPending('brands-excel-import');
+      queueBrandsCloudBackfill(1500);
+      showToast('Excel processed, but cloud sync failed. Saved on this device, retry is queued.', true);
+    }else{
+      showToast('Could not read that Excel file: ' + failMessage.slice(0, 80), true);
+    }
   }
   state.importProgress = { active: false, current: 0, total: 0, label: '' };
   updateBrandsImportFeedback();
@@ -12064,7 +12097,7 @@ function renderSettings(){
   html += '<div class="bento-tile settings-account-tile"><div class="bento-label">Role</div><div class="bento-value" style="text-transform:capitalize;">' + esc(state.user.role) + '</div></div>';
   html += '<div class="bento-tile small"><div class="bento-label">Version</div><div class="bento-value">' + esc(APP_VERSION) + '</div></div>';
   html += '<div class="bento-tile small"><div class="bento-label">Sync</div><div class="bento-value">' + (syncStatus==='synced' ? '☁️' : '⚠️') + '</div></div>';
-  html += '<div class="bento-tile small" style="grid-column:span 2;"><div class="bento-label">Cloud Sync Status</div><div class="bento-value">' + esc(syncStatus.toUpperCase()) + '</div></div>';
+  html += '<div class="bento-tile small" style="grid-column:span 2;"><div class="bento-label">Cloud Sync Status</div><div class="bento-value">' + esc((hasBrandsCloudPending() ? 'upload pending' : syncStatus).toUpperCase()) + '</div></div>';
   html += '</div>';
   html += '<div class="ios-group">';
   html += iosRow('🧑\u200d💼', 'linear-gradient(#5AC8FA,#0A84FF)', 'Operator Name', '<input type="text" value="' + esc(state.operatorName) + '" oninput="setOperatorNameInput(this.value)" style="width:110px;margin:0;padding:6px 8px;font-size:13px;" /><button class="btn btn-accent btn-sm" onclick="commitOperatorName()">Save</button>');
