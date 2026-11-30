@@ -7410,7 +7410,7 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.1.26';
+const APP_VERSION = '6.1.27';
 const UPDATE_CHECK_VERSION = '6.1.2';
 const APP_BUILD = '184';
 const APP_NAME = 'FHL ELECTRONICS';
@@ -13757,10 +13757,11 @@ function showStartupRecovery(error){
     t += '<div style="'+card+'">' + kv('Connection', (typeof syncStatus!=='undefined'?syncStatus:'?') + (navigator.onLine?'':' (no internet)')) + kv('Local cloud version', act||'none') + kv('Waiting to upload', pend ? 'YES' : 'no');
     if(pend){ t += kv('Reason', pend.reason||'') + kv('Since', dstr(pend.updatedAt)) + kv('Retries', pend.retryCount||0) + kv('Based on version', pend.baseVersion||'(empty)') + kv('Conflict', pend.conflict||'none'); }
     if(ctx.cloudRoot !== undefined) t += kv('Version in cloud now', ctx.cloudRoot);
+    if(ctx.speed){ t += '<div style="'+muted+'margin:8px 0 4px;">Speed test</div>' + ctx.speed.map(function(l){ return '<div style="font-size:12px;padding:3px 0;word-break:break-word;">'+H(l)+'</div>'; }).join(''); }
     if(ctx.cloudVersions){ t += '<div style="'+muted+'margin:8px 0 4px;">Cloud versions (newest first)</div>' + ctx.cloudVersions.map(function(v){ return kv((v.active?'● ':'')+H(v.id.replace('brands_','').slice(-14)), v.status + ' · ' + (v.missing ? v.missing + ' chunk(s) MISSING' : 'all chunks ok')); }).join(''); }
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
-    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (pend ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('⏱ Cloud speed test','FHLTools.speedTest()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (pend ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
@@ -13852,6 +13853,34 @@ function showStartupRecovery(error){
         showToast(n ? '✓ ' + n + ' price updates added to Log' : 'No price changes found', !n);
         try{ render(); }catch(e){}
       }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); }
+    },
+    speedTest: async function(){
+      ctx.speed = ['Running... (about 1-2 minutes)']; render();
+      var out = [], sdk = (window.firebase && firebase.SDK_VERSION) || '?';
+      out.push('SDK ' + sdk + ' · online=' + navigator.onLine + ' · net=' + ((navigator.connection && navigator.connection.effectiveType) || '?'));
+      function timed(label, fn){
+        var t0 = Date.now();
+        return Promise.race([fn().then(function(){ return label + ': ' + (Date.now()-t0) + ' ms'; }), new Promise(function(res){ setTimeout(function(){ res(label + ': TIMEOUT after 25 s'); }, 25000); })]).catch(function(e){ return label + ': ERROR ' + String(e && e.message || e).slice(0,70); });
+      }
+      var big = new Array(2200).join('abcdefghij'); /* ~22 KB per field, 8 fields ~180 KB */
+      var items = []; for(var i=0;i<8;i++) items.push({ k:i, v:big });
+      var targets = [['MAIN connection', fbBrandsVersionsRef], ['CLEAN connection', null]];
+      for(var n=0;n<targets.length;n++){
+        var vers = targets[n][1];
+        try{
+          if(!vers){ var app2 = firebase.apps.filter(function(a){ return a.name === 'repair'; })[0] || firebase.initializeApp(firebaseConfig, 'repair'); vers = app2.firestore().collection('stockScannerApp').doc('brandsData').collection('versions'); }
+          var probe = vers.doc('__probe__');
+          out.push('— ' + targets[n][0]);
+          out.push(await timed('read root/version doc (server)', function(){ return probe.get({source:'server'}); }));
+          out.push(await timed('write 1 KB', function(){ return probe.set({ status:'probe', t:Date.now() }); }));
+          out.push(await timed('write ~180 KB chunk', function(){ return probe.collection('chunks').doc('probe-00000').set({ items:items }); }));
+          out.push(await timed('read it back (server)', function(){ return probe.collection('chunks').doc('probe-00000').get({source:'server'}); }));
+          out.push(await timed('delete probe', function(){ return probe.collection('chunks').doc('probe-00000').delete().then(function(){ return probe.delete(); }); }));
+        }catch(e){ out.push(targets[n][0] + ': ERROR ' + String(e && e.message || e).slice(0,80)); }
+        ctx.speed = out.slice(); render();
+      }
+      out.push('Send a screenshot of this to the developer.');
+      ctx.speed = out; render();
     },
     inspectCloud: async function(){
       try{
