@@ -17,8 +17,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -5776,9 +5776,21 @@ function offlineStockLabel(){
   return ' · ⚠ Last trusted stock sync ' + d;
 }
 
+// Long polling avoids the WebSocket/WebChannel streaming state that triggered the SDK's
+// "INTERNAL ASSERTION FAILED: Unexpected state" errors on some Android WebViews.
+const FHL_FIRESTORE_SETTINGS = { experimentalForceLongPolling:true };
+function fhlCleanApp(name){
+  let app = firebase.apps.filter(function(a){ return a.name === name; })[0];
+  if(!app){
+    app = firebase.initializeApp(firebaseConfig, name);
+    try{ app.firestore().settings(FHL_FIRESTORE_SETTINGS); }catch(e){}
+  }
+  return app;
+}
 function initFirebase(){
   try{
     firebase.initializeApp(firebaseConfig);
+    try{ firebase.firestore().settings(FHL_FIRESTORE_SETTINGS); }catch(e){ console.warn('Firestore settings not applied', e); }
     const db = firebase.firestore();
     fbDocRef = db.collection('stockScannerApp').doc('sharedData');
     fbExcelDocRef = db.collection('stockScannerApp').doc('excelData');
@@ -6138,6 +6150,46 @@ function mergeBrandsOverrides(remote, local){
   if(typeof deletedKeys !== 'undefined' && deletedKeys.stockOverrides) deletedKeys.stockOverrides.forEach(function(key){ delete merged[key]; });
   return merged;
 }
+// ---- Single-document Brands snapshot (gzip + base64) ----
+// Written next to the chunks of every published version. New app versions read this ONE document (1 read
+// instead of ~15, and it can never be half-written); older apps and any failure fall back to the chunks.
+const BRANDS_SNAPSHOT_DOC_ID = 'snapshot-00000';
+const BRANDS_SNAPSHOT_MAX_CHARS = 700000;
+async function brandsObjectToGzipBase64(value){
+  if(typeof CompressionStream === 'undefined' || typeof Blob === 'undefined') return null;
+  const stream = new Blob([JSON.stringify(value)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = '';
+  for(let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+async function brandsGzipBase64ToObject(text){
+  if(typeof DecompressionStream === 'undefined') return null;
+  const binary = atob(String(text || ''));
+  const bytes = new Uint8Array(binary.length);
+  for(let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return JSON.parse(await new Response(stream).text());
+}
+async function publishBrandsSnapshotDoc(versionDoc, versionId, payload){
+  try{
+    const encoded = await brandsObjectToGzipBase64(payload);
+    if(!encoded || encoded.length > BRANDS_SNAPSHOT_MAX_CHARS) return false;
+    await versionDoc.collection('chunks').doc(BRANDS_SNAPSHOT_DOC_ID).set({ version:String(versionId), encoding:'gzip-base64-v1', payload:encoded, savedAt:Date.now() });
+    return true;
+  }catch(e){ console.warn('Brands snapshot document was not written; chunks remain authoritative', e); return false; }
+}
+async function readBrandsSnapshotDoc(versionDoc, versionId){
+  try{
+    const snap = await versionDoc.collection('chunks').doc(BRANDS_SNAPSHOT_DOC_ID).get();
+    if(!snap.exists) return null;
+    const data = snap.data() || {};
+    if(String(data.version || '') !== String(versionId) || data.encoding !== 'gzip-base64-v1') return null;
+    const payload = await brandsGzipBase64ToObject(data.payload);
+    if(!payload || !Array.isArray(payload.products)) return null;
+    return payload;
+  }catch(e){ console.warn('Brands snapshot document unreadable; reading chunks instead', e); return null; }
+}
 async function readBrandsStateFromCloud(rootData){
   if(!fbBrandsVersionsRef || !rootData || !rootData.activeVersion) return null;
   const versionId = String(rootData.activeVersion);
@@ -6145,6 +6197,10 @@ async function readBrandsStateFromCloud(rootData){
   const metaSnap = await versionDoc.get();
   const meta = metaSnap.exists ? (metaSnap.data() || {}) : {};
   if(!metaSnap.exists || meta.status !== 'ready') throw new Error('Brands cloud version is incomplete');
+  if(meta.snapshot === true){
+    const fast = await readBrandsSnapshotDoc(versionDoc, versionId);
+    if(fast) return { activeVersion:versionId, updatedAt:Number(meta.updatedAt || rootData.updatedAt || 0), stockOverrides:fast.overrides || {}, customProducts:fast.products, productFieldOverrides:fast.productFields || {}, prices:fast.prices || {}, versionMeta:meta };
+  }
   const counts = {
     products:Number(meta.productChunkCount || rootData.productChunkCount || 0),
     overrides:Number(meta.overrideChunkCount || rootData.overrideChunkCount || 0),
@@ -6180,6 +6236,7 @@ async function cleanupPreviousBrandsVersion(previousRoot, activeVersion){
     const counts = { products:Number(previousRoot.productChunkCount || 0), overrides:Number(previousRoot.overrideChunkCount || 0), productFields:Number(previousRoot.productFieldChunkCount || 0), prices:Number(previousRoot.priceChunkCount || 0) };
     const deletions = [];
     Object.keys(counts).forEach(function(kind){ for(let index=0; index<counts[kind]; index++) deletions.push(function(){ return oldVersion.collection('chunks').doc(brandsChunkId(kind, index)).delete(); }); });
+    deletions.push(function(){ return oldVersion.collection('chunks').doc(BRANDS_SNAPSHOT_DOC_ID).delete(); });
     deletions.push(function(){ return oldVersion.delete(); });
     await runBrandsBatched(deletions, 6);
   }catch(e){ console.warn('Old Brands version cleanup will be retried later', e); }
@@ -6270,7 +6327,7 @@ async function syncStockMovementsToCloud(){
     // clean, listener-free Firestore instance; local pending data remains safe.
     const savedDoc = fbStockMovementDocRef, savedVersions = fbStockMovementVersionsRef;
     try{
-      const app2 = firebase.apps.filter(function(a){ return a.name === 'repair-stock-movement'; })[0] || firebase.initializeApp(firebaseConfig, 'repair-stock-movement');
+      const app2 = fhlCleanApp('repair-stock-movement');
       const db2 = app2.firestore();
       fbStockMovementDocRef = db2.collection('stockScannerApp').doc('stockMovementData');
       fbStockMovementVersionsRef = fbStockMovementDocRef.collection('versions');
@@ -6320,6 +6377,10 @@ async function verifyBrandsVersionOnServer(versionId, expected){
   const kinds = { products:Number(meta.productChunkCount || 0), overrides:Number(meta.overrideChunkCount || 0), productFields:Number(meta.productFieldChunkCount || 0), prices:Number(meta.priceChunkCount || 0) };
   if(expected && (kinds.products !== Number(expected.productChunkCount || 0) || kinds.overrides !== Number(expected.overrideChunkCount || 0) || kinds.productFields !== Number(expected.productFieldChunkCount || 0) || kinds.prices !== Number(expected.priceChunkCount || 0))){
     throw new Error('Brands version chunk counts do not match what was published');
+  }
+  if(meta.snapshot === true){
+    const snapDoc = await versionRef.collection('chunks').doc(BRANDS_SNAPSHOT_DOC_ID).get({source:'server'});
+    if(!snapDoc.exists) throw new Error('Brands snapshot document missing');
   }
   for(const kind of Object.keys(kinds)){
     for(let index=0; index<kinds[kind]; index++){
@@ -6422,7 +6483,8 @@ async function syncBrandsStateToCloudCore(){
   const writes = [];
   Object.keys(chunks).forEach(function(kind){ chunks[kind].forEach(function(items, index){ writes.push(function(){ return versionDoc.collection('chunks').doc(brandsChunkId(kind, index)).set({ items:items }); }); }); });
   await runBrandsBatched(writes, 6);
-  const versionMeta = { schemaVersion:BRANDS_STORAGE_VERSION, status:'ready', updatedAt:updatedAt, productChunkCount:chunks.products.length, overrideChunkCount:chunks.overrides.length, productFieldChunkCount:chunks.productFields.length, priceChunkCount:chunks.prices.length, productCount:mergedProducts.length, overrideCount:Object.keys(mergedOverrides).length, productFieldCount:Object.keys(mergedProductFields).length, priceCount:Object.keys(mergedPrices).length };
+  const brandsSnapshotWritten = await publishBrandsSnapshotDoc(versionDoc, versionId, { products:mergedProducts, overrides:mergedOverrides, productFields:mergedProductFields, prices:mergedPrices });
+  const versionMeta = { schemaVersion:BRANDS_STORAGE_VERSION, status:'ready', snapshot:brandsSnapshotWritten, updatedAt:updatedAt, productChunkCount:chunks.products.length, overrideChunkCount:chunks.overrides.length, productFieldChunkCount:chunks.productFields.length, priceChunkCount:chunks.prices.length, productCount:mergedProducts.length, overrideCount:Object.keys(mergedOverrides).length, productFieldCount:Object.keys(mergedProductFields).length, priceCount:Object.keys(mergedPrices).length };
   await versionDoc.set(versionMeta, {merge:true});
   // Activate only if the root is still the version we read before building this
   // snapshot. This prevents a stale device from activating an older snapshot
@@ -6465,6 +6527,7 @@ async function deleteBrandsVersionById(versionId){
   const counts = { products:Number(m.productChunkCount || 0), overrides:Number(m.overrideChunkCount || 0), productFields:Number(m.productFieldChunkCount || 0), prices:Number(m.priceChunkCount || 0) };
   const deletions = [];
   Object.keys(counts).forEach(function(kind){ for(let index=0; index<counts[kind]; index++) deletions.push(function(){ return doc.collection('chunks').doc(brandsChunkId(kind, index)).delete(); }); });
+  deletions.push(function(){ return doc.collection('chunks').doc(BRANDS_SNAPSHOT_DOC_ID).delete(); });
   deletions.push(function(){ return doc.delete(); });
   await runBrandsBatched(deletions, 6);
 }
@@ -6489,7 +6552,7 @@ async function syncBrandsStateToCloud(){
     if(!/INTERNAL ASSERTION FAILED/i.test(String((error && error.message) || ''))) throw error;
     const savedDoc = fbBrandsDocRef, savedVers = fbBrandsVersionsRef;
     try{
-      const app2 = firebase.apps.filter(function(a){ return a.name === 'repair'; })[0] || firebase.initializeApp(firebaseConfig, 'repair');
+      const app2 = fhlCleanApp('repair');
       fbBrandsDocRef = app2.firestore().collection('stockScannerApp').doc('brandsData');
       fbBrandsVersionsRef = fbBrandsDocRef.collection('versions');
       return await syncBrandsStateToCloudCore.apply(null, arguments);
@@ -7429,7 +7492,7 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.1.26';
+const APP_VERSION = '6.1.27';
 const UPDATE_CHECK_VERSION = '6.1.26';
 const APP_BUILD = '203';
 const APP_NAME = 'FHL ELECTRONICS';
@@ -13783,7 +13846,7 @@ function showStartupRecovery(error){
         // instance can be stuck in an internal-assertion state on some devices.
         var savedDoc = fbBrandsDocRef, savedVers = fbBrandsVersionsRef, r;
         try{
-          var app2 = firebase.apps.filter(function(a){ return a.name === 'repair'; })[0] || firebase.initializeApp(firebaseConfig, 'repair');
+          var app2 = fhlCleanApp('repair');
           fbBrandsDocRef = app2.firestore().collection('stockScannerApp').doc('brandsData');
           fbBrandsVersionsRef = fbBrandsDocRef.collection('versions');
           r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 90000); })]);
