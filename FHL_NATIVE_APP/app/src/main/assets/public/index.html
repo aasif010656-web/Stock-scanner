@@ -6300,14 +6300,18 @@ async function verifyBrandsVersionOnServer(versionId, expected){
   if(expected && (kinds.products !== Number(expected.productChunkCount || 0) || kinds.overrides !== Number(expected.overrideChunkCount || 0) || kinds.productFields !== Number(expected.productFieldChunkCount || 0) || kinds.prices !== Number(expected.priceChunkCount || 0))){
     throw new Error('Brands version chunk counts do not match what was published');
   }
-  for(const kind of Object.keys(kinds)){
+  const reads = [];
+  Object.keys(kinds).forEach(function(kind){
     for(let index=0; index<kinds[kind]; index++){
-      const chunkId = brandsChunkId(kind, index);
-      const chunkSnap = await versionRef.collection('chunks').doc(chunkId).get({source:'server'});
-      if(!chunkSnap.exists) throw new Error('Brands chunk missing: ' + chunkId);
-      if(!Array.isArray((chunkSnap.data() || {}).items)) throw new Error('Brands chunk has invalid items: ' + chunkId);
+      reads.push(async function(){
+        const chunkId = brandsChunkId(kind, index);
+        const chunkSnap = await versionRef.collection('chunks').doc(chunkId).get({source:'server'});
+        if(!chunkSnap.exists) throw new Error('Brands chunk missing: ' + chunkId);
+        if(!Array.isArray((chunkSnap.data() || {}).items)) throw new Error('Brands chunk has invalid items: ' + chunkId);
+      });
     }
-  }
+  });
+  await runBrandsBatched(reads, 8);
   const rootSnap = await fbBrandsDocRef.get({source:'server'});
   const root = rootSnap.exists ? (rootSnap.data() || {}) : {};
   if(String(root.activeVersion || '') !== String(versionId)) throw new Error('Firestore active Brands version was not updated');
@@ -7406,7 +7410,7 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.1.25';
+const APP_VERSION = '6.1.26';
 const UPDATE_CHECK_VERSION = '6.1.2';
 const APP_BUILD = '184';
 const APP_NAME = 'FHL ELECTRONICS';
@@ -13867,7 +13871,7 @@ function showStartupRecovery(error){
     repairCloud: async function(){
       if(!(await appConfirm('Publish THIS phone\'s stock and prices as the new cloud data, replacing whatever is in the cloud? Do this only on the phone that has the correct latest data.', 'Replace cloud data'))) return;
       try{
-        showToast('Publishing...');
+        showToast('Publishing... can take up to 3-4 minutes, keep the app open');
         markBrandsCloudPending('brands-excel-import'); brandsCloudPending.replaceAll = true; persistBrandsCloudPending();
         // Use a clean, separate Firestore instance (no listeners/state from the main one), because the main
         // instance can be stuck in an internal-assertion state on some devices.
@@ -13876,9 +13880,9 @@ function showStartupRecovery(error){
           var app2 = firebase.apps.filter(function(a){ return a.name === 'repair'; })[0] || firebase.initializeApp(firebaseConfig, 'repair');
           fbBrandsDocRef = app2.firestore().collection('stockScannerApp').doc('brandsData');
           fbBrandsVersionsRef = fbBrandsDocRef.collection('versions');
-          r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 90000); })]);
+          r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 240000); })]);
         } finally { fbBrandsDocRef = savedDoc; fbBrandsVersionsRef = savedVers; }
-        if(r === true){ try{ addAuditLog('Cloud repair', 'Cloud data replaced from this phone'); }catch(x){} showToast('✓ Cloud data replaced'); } else { showToast('Did not finish: ' + r, true); }
+        if(r === true){ try{ addAuditLog('Cloud repair', 'Cloud data replaced from this phone'); }catch(x){} showToast('✓ Cloud data replaced'); } else { showToast('Did not finish: ' + r + '. It may still be uploading, check again in a minute.', true); }
       }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-repair'); }catch(x){} showToast('Failed: ' + String(e && e.message || e).slice(0,80) + ' @' + String((e && e.stack || '').split('\n')[1] || '').trim().slice(0,70), true); }
       ctx.cloudRoot = undefined; ctx.cloudVersions = undefined; render();
     },
