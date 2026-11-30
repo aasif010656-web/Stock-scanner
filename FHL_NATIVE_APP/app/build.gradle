@@ -12,7 +12,7 @@ android {
         applicationId "com.abdulasif.pdtstockscanner"
         minSdk 24
         targetSdk 34
-        versionCode 203
+        versionCode 204
         versionName "6.1.26"
     }
 

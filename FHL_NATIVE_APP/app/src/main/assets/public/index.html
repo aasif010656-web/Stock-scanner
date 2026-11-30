@@ -6232,7 +6232,7 @@ async function cleanupPreviousStockMovementVersion(previousRoot, activeVersion){
     await runBrandsBatched(deletions, 6);
   }catch(e){ console.warn('Old Stock Movement version cleanup will be retried later', e); }
 }
-async function syncStockMovementsToCloud(){
+async function syncStockMovementsToCloudCore(){
   if(!fbReady || !fbStockMovementDocRef || !fbStockMovementVersionsRef) return false;
   const rootSnap = await fbStockMovementDocRef.get({source:'server'});
   const previousRoot = rootSnap.exists ? (rootSnap.data() || {}) : {};
@@ -6259,6 +6259,27 @@ async function syncStockMovementsToCloud(){
   clearStockMovementCloudPending();
   cleanupPreviousStockMovementVersion(previousRoot, versionId);
   return true;
+}
+async function syncStockMovementsToCloud(){
+  try{
+    return await syncStockMovementsToCloudCore();
+  }catch(error){
+    if(!/INTERNAL ASSERTION FAILED/i.test(String((error && error.message) || ''))) throw error;
+    // Firestore SDK 10.12.2 can leave the main WebView transport in an
+    // inconsistent state. Retry only this bounded stock-movement publish on a
+    // clean, listener-free Firestore instance; local pending data remains safe.
+    const savedDoc = fbStockMovementDocRef, savedVersions = fbStockMovementVersionsRef;
+    try{
+      const app2 = firebase.apps.filter(function(a){ return a.name === 'repair-stock-movement'; })[0] || firebase.initializeApp(firebaseConfig, 'repair-stock-movement');
+      const db2 = app2.firestore();
+      fbStockMovementDocRef = db2.collection('stockScannerApp').doc('stockMovementData');
+      fbStockMovementVersionsRef = fbStockMovementDocRef.collection('versions');
+      return await syncStockMovementsToCloudCore();
+    }finally{
+      fbStockMovementDocRef = savedDoc;
+      fbStockMovementVersionsRef = savedVersions;
+    }
+  }
 }
 function queueStockMovementCloudBackfill(delay){
   if(stockMovementCloudBackfillTimer || !hasStockMovementCloudPending() || !navigator.onLine || !storageReady || !state.user) return;
@@ -7191,17 +7212,19 @@ async function retryCloudConnection(options){
       pushToCloud(true, true, { preserveStatus:true }),
       new Promise(function(resolve){ setTimeout(function(){ resolve(false); }, 10000); })
     ]);
-    syncStatus = 'synced';
+    if(replayed === true){
+      syncStatus = 'synced';
+      clearBrandsCloudSyncError();
+      if(!opts.silent) showToast('✓ Connection restored and pending sync completed.');
+    }else{
+      syncStatus = navigator.onLine ? 'connecting' : 'offline';
+      scheduleCloudVerification(10000);
+      if(!opts.silent) showToast('✓ Cloud connected. Pending data will retry automatically.');
+    }
     queueReportCloudBackfill();
     queueBrandsCloudBackfill();
     queueStockMovementCloudBackfill();
     updateHeaderSub(); render();
-    if(!replayed){
-      scheduleCloudVerification(10000);
-      if(!opts.silent) showToast('✓ Cloud connected. Pending data will retry automatically.');
-      return true;
-    }
-    if(!opts.silent) showToast('✓ Connection restored and pending sync completed.');
     return true;
   }catch(error){
     console.warn('Verified cloud reconnect failed', error);
@@ -13630,18 +13653,20 @@ function showStartupRecovery(error){
     return t + '</div>';
   }
   function syncView(){
-    var t = top('🩺 Cloud sync check'), pend = null, act = '', err = null;
+    var t = top('🩺 Cloud sync check'), pend = null, movementPend = null, act = '', err = null;
     try{ pend = hasBrandsCloudPending() ? brandsCloudPending : null; }catch(e){}
+    try{ movementPend = hasStockMovementCloudPending() ? stockMovementCloudPending : null; }catch(e){}
     try{ act = (brandsCloudState && brandsCloudState.activeVersion) || ''; }catch(e){}
     try{ err = brandsLastCloudSyncError; }catch(e){}
     function kv(a,b){ return '<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border,#262B3B);font-size:13px;"><span style="'+muted+'">'+a+'</span><b style="text-align:right;word-break:break-all;">'+H(b)+'</b></div>'; }
-    t += '<div style="'+card+'">' + kv('Connection', (typeof syncStatus!=='undefined'?syncStatus:'?') + (navigator.onLine?'':' (no internet)')) + kv('Local cloud version', act||'none') + kv('Waiting to upload', pend ? 'YES' : 'no');
+    t += '<div style="'+card+'">' + kv('Connection', (typeof syncStatus!=='undefined'?syncStatus:'?') + (navigator.onLine?'':' (no internet)')) + kv('Local cloud version', act||'none') + kv('Waiting to upload', (pend || movementPend) ? 'YES' : 'no');
     if(pend){ t += kv('Reason', pend.reason||'') + kv('Since', dstr(pend.updatedAt)) + kv('Retries', pend.retryCount||0) + kv('Based on version', pend.baseVersion||'(empty)') + kv('Conflict', pend.conflict||'none'); }
+    if(movementPend){ t += kv('Stock movement upload', movementPend.reason||'waiting'); }
     if(ctx.cloudRoot !== undefined) t += kv('Version in cloud now', ctx.cloudRoot);
     if(ctx.cloudVersions){ t += '<div style="'+muted+'margin:8px 0 4px;">Cloud versions (newest first)</div>' + ctx.cloudVersions.map(function(v){ return kv((v.active?'● ':'')+H(v.id.replace('brands_','').slice(-14)), v.status + ' · ' + (v.missing ? v.missing + ' chunk(s) MISSING' : 'all chunks ok')); }).join(''); }
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
-    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (pend ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
