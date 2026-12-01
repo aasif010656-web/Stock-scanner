@@ -10142,7 +10142,10 @@ async function handleBackendImportExcel(fileInput, file){
   const approvalResponse = await fetch(brandsImportBackendBase() + '/' + encodeURIComponent(jobId) + '/approve', {method:'POST', headers:{'authorization':'Bearer ' + token}});
   const approvalData = await approvalResponse.json().catch(function(){ return {}; });
   if(!approvalResponse.ok) throw new Error(String(approvalData.error || 'Server publish failed'));
-  if(String(approvalData.status || '') !== 'ready') throw new Error('Import held safely with server status: ' + String(approvalData.status || 'unknown'));
+  if(String(approvalData.status || '') !== 'ready'){
+    const detail = String(approvalData.errorMessage || '').trim();
+    throw new Error('Import held safely with server status: ' + String(approvalData.status || 'unknown') + (detail ? ' — ' + detail : ''));
+  }
   const refreshed = await refreshCanonicalBrandsState();
   if(!refreshed) throw new Error('Firestore publish was verified, but this device could not refresh the active snapshot yet');
   showToast('✓ Backend import completed and verified — Firestore Brands version is active');
