@@ -10142,7 +10142,17 @@ async function handleBackendImportExcel(fileInput, file){
   const approvalResponse = await fetch(brandsImportBackendBase() + '/' + encodeURIComponent(jobId) + '/approve', {method:'POST', headers:{'authorization':'Bearer ' + token}});
   const approvalData = await approvalResponse.json().catch(function(){ return {}; });
   if(!approvalResponse.ok) throw new Error(String(approvalData.error || 'Server publish failed'));
-  if(String(approvalData.status || '') !== 'ready') throw new Error('Import held safely with server status: ' + String(approvalData.status || 'unknown'));
+  if(String(approvalData.status || '') !== 'ready'){
+    // Show WHY the server held the import (it returns details alongside the status).
+    const detail = {};
+    Object.keys(approvalData || {}).forEach(function(k){ if(!/token|password|secret/i.test(k) && k !== 'status') detail[k] = approvalData[k]; });
+    const job = (approvalData && approvalData.job) || {};
+    const reason = String(approvalData.reason || approvalData.error || approvalData.message || job.reason || job.error || job.message || '').trim();
+    let extra = reason;
+    if(!extra){ try{ extra = JSON.stringify(detail); }catch(e){ extra = ''; } }
+    try{ console.warn('Server import held', approvalData); localStorage.setItem('fhl-last-server-import-response', JSON.stringify({ at:Date.now(), response:approvalData })); }catch(e){}
+    throw new Error('Import held safely with server status: ' + String(approvalData.status || 'unknown') + (extra ? ' — ' + extra.slice(0, 240) : ''));
+  }
   const refreshed = await refreshCanonicalBrandsState();
   if(!refreshed) throw new Error('Firestore publish was verified, but this device could not refresh the active snapshot yet');
   showToast('✓ Backend import completed and verified — Firestore Brands version is active');
@@ -10330,229 +10340,19 @@ function requestAIExcelApproval(preview){
 }
 
 
-async function handleLocalImportExcel(fileInput){
+async function handleImportExcel(fileInput){
   if(state.user && state.user.role === 'promoter'){ showToast('Not available for this account', true); if(fileInput) fileInput.value=''; return; }
   if(state.importProgress && state.importProgress.active){ showToast('Brands Excel import is already running'); if(fileInput) fileInput.value=''; return; }
   const file = fileInput.files && fileInput.files[0];
   if(!file) return;
   try{
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: 'array' });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const rows = canonicalizeImportRows(XLSX.utils.sheet_to_json(sheet, { defval: '' }));
-    if(!rows.length){ showToast("No rows found in that file", true); fileInput.value=''; return; }
-
-    let updated = 0, added = 0, skipped = 0, merged = 0, priceCount = 0;
-    let latestUpdatedRows = 0, latestUpdatedQtyTotal = 0, latestUpdatedValueTotal = 0;
-    const today = new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'2-digit'}).toUpperCase();
-    const priorDayClosingTs = (()=>{ const cutoff = new Date(); cutoff.setHours(0,0,0,0); return cutoff.getTime() - 1; })();
-
-    // Map to detect same product code + same party having multiple barcodes (for auto-merge)
-    const importCodePartyMap = new Map();
-
-    // Detect Price column - handle more variations
-    const priceCol = Object.keys(rows[0] || {}).find(k => {
-        const lower = k.toLowerCase();
-        return lower.includes('price') || lower === 'rate' || lower === 'mrp' || lower.includes('selling');
-    });
-
-    const importPreview = analyzeImportRows(rows, priceCol);
-    if(!(await showImportPreview(importPreview, file.name))){
-      showToast('Import cancelled. Nothing was changed.');
-      fileInput.value = '';
-      return;
-    }
-
-    state.importProgress = { active: true, current: 0, total: rows.length, label: 'Processing workbook…' };
-    updateBrandsImportFeedback();
-    render();
-
-    for(let rowIdx=0; rowIdx<rows.length; rowIdx++){
-      const r = rows[rowIdx];
-      const barcode = normalizeBarcode13(pick(r, ['Barcode','barcode','BARCODE']));
-      if(!barcode){ skipped++; continue; }
-
-      // Import Price if column exists
-      if(priceCol && r[priceCol] !== undefined && r[priceCol] !== '') {
-          const p = String(r[priceCol]).trim();
-          if(p) {
-              const art = pick(r, ['Code','ART CODE','code','Product','product']);
-              const oldPrice = priceForRow({ Barcode: barcode, Product: art }, '');
-              setPriceForKey(barcode, p);
-              if(art) setPriceForKey(art, p);
-              priceCount++;
-              // Record a permanent price-change notification tagged to the party,
-              // so whoever handles that party's line can see what changed and when.
-              if(oldPrice !== undefined && oldPrice !== '' && importPriceChanged(oldPrice, p)){
-                  const knownRows = BARCODE_INDEX.get(barcode);
-                  const knownRow = knownRows && knownRows[0] ? knownRows[0] : null;
-                  const notifParty = pick(r, ['Party','party']) || (knownRow && knownRow.Party) || '';
-                  const notifDesc = pick(r, ['Description','Product','description','product']) || (knownRow && knownRow.Description) || '';
-                  if(!state.priceChangeNotifications) state.priceChangeNotifications = [];
-                  // A product's older price alert is replaced when its price changes again.
-                  const olderAlertIds = state.priceChangeNotifications.filter(function(n){ return String(n.barcode) === String(barcode); }).map(function(n){ return n.id; });
-                  if(olderAlertIds.length){
-                    state.priceChangeNotifications = state.priceChangeNotifications.filter(function(n){ return olderAlertIds.indexOf(n.id) < 0; });
-                    try{ rememberDeletedPriceNotifications(olderAlertIds); }catch(e){}
-                  }
-                  state.priceChangeNotifications.unshift({
-                      id: 'pc_' + Date.now() + '_' + Math.random().toString(36).slice(2,8),
-                      party: notifParty,
-                      barcode: barcode,
-                      description: notifDesc,
-                      oldPrice: oldPrice,
-                      newPrice: p,
-                      ts: Date.now(),
-                      targetTab: 'log'
-                  });
-                  queuePartyPriceNotification(notifParty, notifDesc);
-              }
-          }
-      }
-
-      const qtyStr = pick(r, ['Stock Qty','Quantity','Qty','stock qty','quantity','qty']);
-      const qty = qtyStr !== '' ? (parseFloat(qtyStr)||0) : null;
-      const totalValueText = String(pick(r, ['Stock Value','stock value','Value','value']) || '').replace(/[^0-9.\-]/g, '');
-      const unitValueText = String(pick(r, ['WAC','wac','Rate','rate','Price','price','MRP','mrp']) || '').replace(/[^0-9.\-]/g, '');
-      const totalValue = parseFloat(totalValueText);
-      const unitValue = parseFloat(unitValueText);
-      const latestRowValue = qty === null ? 0 : (Number.isFinite(totalValue) && totalValue !== 0 ? totalValue : ((Number.isFinite(unitValue) ? unitValue : 0) * qty));
-
-      const existing = BARCODE_INDEX.get(barcode);
-      if(existing && existing.length){
-        // Existing base product: preserve its raw catalogue row but retain newer
-        // descriptive fields from the imported workbook (notably Sale Date).
-        updateImportedProductFields(barcode, r, existing[0]);
-        if(qty !== null){
-          const oldQtyForMovement = stockOverrides.hasOwnProperty(barcode) ? stockOverrides[barcode] : effectiveQty(existing[0]);
-          recordStockMovement(barcode, oldQtyForMovement, qty, r, priorDayClosingTs);
-          repairImportedSaleMovement(barcode, existing[0], qty, r);
-          stockOverrides[barcode] = qty;
-          updated++;
-          latestUpdatedRows++;
-          latestUpdatedQtyTotal += qty;
-          latestUpdatedValueTotal += latestRowValue;
-        }
-      } else {
-        // New barcode: check if same product code + party already imported (duplicate barcode scenario)
-        const desc = pick(r, ['Description','Product','description','product']) || 'Imported item';
-        const brand = pick(r, ['Brand','brand']) || 'OTHERS / UNBRANDED';
-        const productCode = pick(r, ['Code','ART CODE','code']);
-        const party = pick(r, ['Party','party']);
-        const partyName = pick(r, ['Party Name','partyName','party name']);
-
-        const mergeKey = productCode && party ? (productCode + '|' + party) : null;
-
-        // Also check if same description + same party exists in ALL_ROWS with different barcode
-        // (cross-party duplicate detection)
-        let autoMergeTarget = null;
-        if(mergeKey && importCodePartyMap.has(mergeKey)){
-          // Same code+party already added in this import batch — merge barcodes
-          autoMergeTarget = importCodePartyMap.get(mergeKey);
-        } else if(productCode && party){
-          // Check existing customProducts for same code+party
-          const existingCustom = customProducts.find(x =>
-            x.Product === productCode && (x.Party||'') === party && !x._hidden && x.SL !== 'HIDDEN-MARKER'
-          );
-          if(existingCustom) autoMergeTarget = existingCustom;
-        }
-
-        if(autoMergeTarget){
-          // Auto-merge: add this barcode to the existing product's _extraBarcodes list
-          if(!autoMergeTarget._extraBarcodes) autoMergeTarget._extraBarcodes = [];
-          if(!autoMergeTarget._extraBarcodes.includes(barcode)){
-            autoMergeTarget._extraBarcodes.push(barcode);
-            try{ localStorage.setItem('custom-products-cache', JSON.stringify(customProducts)); localStorage.setItem('extra-barcodes-cache', JSON.stringify(customProducts.map(p=>({SL:p.SL,barcodes:p._extraBarcodes||[]})))); }catch(e){}
-          }
-          // Also index this barcode to the same product
-          BARCODE_INDEX.set(barcode, [autoMergeTarget]);
-          if(qty !== null){ stockOverrides[barcode] = qty; latestUpdatedRows++; latestUpdatedQtyTotal += qty; latestUpdatedValueTotal += latestRowValue; }
-          merged++;
-        } else {
-          const newRow = {
-            SL: 'IMPORT-' + Date.now() + '-' + added,
-            Barcode: barcode,
-            Product: productCode,
-            SU: '',
-            Description: desc,
-            Brand: brand,
-            "Stock Qty": String(qty!==null ? qty : 0),
-            "Stock Value": "0",
-            WAC: pick(r, ['WAC','wac']) || "0",
-            LLC: pick(r, ['LLC','llc']) || "0",
-            Party: party,
-            "Party Name": partyName,
-            "GRN Number": pick(r, ['GRN Number','GRN','grn']) || '',
-            "GRN Date": pick(r, ['GRN Date','grn date']) || today,
-            "Sale Date": pick(r, ['Sale Date','sale date']) || '',
-            "Age Days": pick(r, ['Age Days','age days']) || "0"
-          };
-          customProducts.push(newRow);
-          BARCODE_INDEX.set(barcode, [newRow]);
-          if(mergeKey) importCodePartyMap.set(mergeKey, newRow);
-          added++;
-          if(qty !== null){ latestUpdatedRows++; latestUpdatedQtyTotal += qty; latestUpdatedValueTotal += latestRowValue; }
-        }
-      }
-
-      // Yield periodically so the progress bar (Asif's Settings only) can actually
-      // update, instead of the whole import running in one blocking JS tick.
-      if(rowIdx % 150 === 0 || rowIdx === rows.length - 1){
-        state.importProgress.current = rowIdx + 1;
-        state.importProgress.label = 'Updating products and stock…';
-        updateBrandsImportFeedback();
-        await new Promise(res => setTimeout(res, 0));
-      }
-    }
-
-    state.importProgress = { active: false, current: 0, total: 0, label: '' };
-    updateBrandsImportFeedback();
-    state.latestExcelUpdate = { ts: Date.now(), fileName: file.name, updatedRows: latestUpdatedRows, updatedQtyTotal: latestUpdatedQtyTotal, updatedValueTotal: latestUpdatedValueTotal, uploadedBy: (state.user && state.user.username) || 'Unknown', uploadedRole: (state.user && state.user.role) || 'unknown' };
-    try{ localStorage.setItem('latest-excel-update-cache', JSON.stringify(state.latestExcelUpdate)); }catch(e){}
-
-    // Persist the entire imported inventory locally before attempting the cloud. The
-    // cloud result is truthful: only a fully verified root plus every Brands chunk
-    // is reported as synchronized; otherwise the durable pending marker retries.
-    state.importProgress.label = 'Saving safely and verifying cloud sync…';
-    updateBrandsImportFeedback();
-    const cloudSyncCompleted = await saveBrandsState('brands-excel-import');
-    rebuildIndex();
-    updateHeaderSub();
-    let msg = `✓ Import done — ${updated} stock updates, ${added} new products`;
-    if(merged > 0) msg += `, ${merged} barcodes merged into existing products`;
-    if(priceCount > 0) msg += `, ${priceCount} prices updated`;
-    if(skipped > 0) msg += `, ${skipped} rows skipped (no barcode)`;
-    render();
-    notifyExcelImportCompleted(state.latestExcelUpdate, cloudSyncCompleted);
-    if(cloudSyncCompleted === true && !hasBrandsCloudPending()){
-      showBrandsImportSuccess(msg, true);
-      showToast(msg + ' — saved on this device & synced to cloud ✓');
-    } else {
-      const stage = brandsLastCloudSyncError && brandsLastCloudSyncError.stage ? (' (' + brandsLastCloudSyncError.stage.replace(/-/g, ' ') + ')') : '';
-      showBrandsImportSuccess(msg, false);
-      showToast(msg + ' — saved on this device. Cloud sync queued safely' + stage + '.', true);
-    }
+    await handleBackendImportExcel(fileInput, file);
   }catch(e){
-    console.error('Brands Excel import failed', e);
-    const failMessage = String((e && e.message) || e || '');
-    if(/firestore|brands|cloud|version|chunk|sync|network|offline|unavailable/i.test(failMessage)){
-      // The file itself was read; only the cloud step failed, so say so and keep the retry queued.
-      markBrandsCloudPending('brands-excel-import');
-      queueBrandsCloudBackfill(1500);
-      showToast('Excel processed, but cloud sync failed. Saved on this device, retry is queued.', true);
-    }else{
-      showToast('Could not read that Excel file: ' + failMessage.slice(0, 80), true);
-    }
+    showToast('Backend import failed safely — no local or Firestore data was changed: ' + String(e && e.message || e).slice(0, 320), true);
   }
   state.importProgress = { active: false, current: 0, total: 0, label: '' };
   updateBrandsImportFeedback();
   fileInput.value = '';
-}
-
-async function handleImportExcel(fileInput){
-  // Direct on-device import (no server and no Admin password): the file is read here, saved locally first,
-  // then published to Firestore and verified.
-  return handleLocalImportExcel(fileInput);
 }
 async function deleteLogEntry(id){
   if(!(await appConfirm('Delete this log entry?', 'Delete Log Entry'))) return;
