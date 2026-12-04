@@ -7492,9 +7492,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.1.28';
-const UPDATE_CHECK_VERSION = '6.1.26';
-const APP_BUILD = '203';
+const APP_VERSION = '6.2.0';
+const UPDATE_CHECK_VERSION = '6.2.0';
+const APP_BUILD = '207';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -10089,69 +10089,6 @@ async function handleRestoreFile(fileInput){
   fileInput.value = '';
 }
 
-let backendBrandsImportToken = '';
-let backendBrandsImportTokenExp = 0;
-let backendImportAuthResolve = null;
-function cancelBackendImportAuth(){ const resolve = backendImportAuthResolve; backendImportAuthResolve = null; closeActionModal(); if(resolve) resolve(''); }
-function submitBackendImportAuth(){ const input = document.getElementById('backendImportPassword'); const value = input ? String(input.value || '') : ''; const resolve = backendImportAuthResolve; backendImportAuthResolve = null; closeActionModal(); if(resolve) resolve(value); }
-function requestBackendImportPassword(){
-  return new Promise(function(resolve){
-    backendImportAuthResolve = resolve;
-    openActionModal('<div style="font-weight:800;font-size:18px;margin-bottom:8px;">Authorize server import</div><div style="font-size:12px;line-height:1.5;color:var(--muted);margin-bottom:10px;">Re-enter the Admin password. It is sent only to the secured backend for verification and is never stored in the import job.</div><input id="backendImportPassword" type="password" autocomplete="current-password" style="width:100%;margin-bottom:12px;" onkeydown="if(event.key===\'Enter\') submitBackendImportAuth()" /><div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" onclick="cancelBackendImportAuth()">Cancel</button><button class="btn btn-accent" onclick="submitBackendImportAuth()">Authorize</button></div>');
-    setTimeout(function(){ const input = document.getElementById('backendImportPassword'); if(input) input.focus(); }, 0);
-  });
-}
-function brandsImportBackendBase(){
-  const configured = String(window.FHL_IMPORT_BACKEND_URL || '').trim();
-  if(configured) return configured.replace(/\/+$/, '') + '/api/legacy/brands-import';
-  if(location.hostname.endsWith('manus.space')) return location.origin + '/api/legacy/brands-import';
-  return 'https://fhlelectro-3vvea6vs.manus.space/api/legacy/brands-import';
-}
-async function getBackendBrandsImportToken(){
-  if(backendBrandsImportToken && backendBrandsImportTokenExp > Date.now() + 30000) return backendBrandsImportToken;
-  const password = await requestBackendImportPassword();
-  if(!password) throw new Error('Admin authorization cancelled');
-  const response = await fetch(brandsImportBackendBase() + '/auth', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({username:'Asif', password:password})});
-  if(!response.ok) throw new Error('Server Admin authorization failed');
-  const data = await response.json();
-  if(!data || !data.token) throw new Error('Server did not return an import session');
-  backendBrandsImportToken = String(data.token);
-  backendBrandsImportTokenExp = Date.now() + Number(data.expiresInMs || 900000);
-  return backendBrandsImportToken;
-}
-function fileAsBase64(file){
-  return new Promise(function(resolve,reject){
-    const reader = new FileReader();
-    reader.onerror = function(){ reject(new Error('Could not read workbook')); };
-    reader.onload = function(){ resolve(String(reader.result || '').split(',')[1] || ''); };
-    reader.readAsDataURL(file);
-  });
-}
-async function handleBackendImportExcel(fileInput, file){
-  const token = await getBackendBrandsImportToken();
-  const uploadResponse = await fetch(brandsImportBackendBase() + '/upload', {method:'POST', headers:{'content-type':'application/json', 'authorization':'Bearer ' + token}, body:JSON.stringify({fileName:file.name, contentBase64:await fileAsBase64(file)})});
-  const uploadData = await uploadResponse.json().catch(function(){ return {}; });
-  if(!uploadResponse.ok) throw new Error(String(uploadData.error || 'Server validation failed'));
-  const serverPreview = uploadData.preview || {};
-  const excelPreview = {fileName:file.name, ts:Date.now(), rows:Number(serverPreview.rowCount || 0), stockMismatches:0, priceMismatches:0, newProducts:0, unchanged:0, blankPreserved:Number(serverPreview.blankStockRows || 0) + Number(serverPreview.blankPriceRows || 0), quarantined:Number(serverPreview.quarantinedRowCount || 0), duplicateKeys:Number(serverPreview.duplicateBarcodeRows || 0), noBarcode:Number(serverPreview.missingBarcodeRows || 0), negativeStock:Number(serverPreview.negativeStockRows || 0), existingNotInWorkbook:0, samples:[], activeVersion:'Server job — not published yet'};
-  showToast('Server validation ready — review the Admin approval dialog');
-  if(!(await requestAIExcelApproval(excelPreview))){ showToast('Import cancelled — no data changed'); return; }
-  const jobId = String(uploadData.job && uploadData.job.id || '');
-  if(!jobId) throw new Error('Server returned no import job id');
-  showToast('Admin approval received. Server is publishing and verifying Firestore…');
-  const approvalResponse = await fetch(brandsImportBackendBase() + '/' + encodeURIComponent(jobId) + '/approve', {method:'POST', headers:{'authorization':'Bearer ' + token}});
-  const approvalData = await approvalResponse.json().catch(function(){ return {}; });
-  if(!approvalResponse.ok) throw new Error(String(approvalData.error || 'Server publish failed'));
-  if(String(approvalData.status || '') !== 'ready'){
-    const detail = String(approvalData.errorMessage || '').trim();
-    throw new Error('Import held safely with server status: ' + String(approvalData.status || 'unknown') + (detail ? ' — ' + detail : ''));
-  }
-  const refreshed = await refreshCanonicalBrandsState();
-  if(!refreshed) throw new Error('Firestore publish was verified, but this device could not refresh the active snapshot yet');
-  showToast('✓ Backend import completed and verified — Firestore Brands version is active');
-  render();
-}
-
 function triggerImportExcel(){
   if(state.user && state.user.role === 'promoter'){ showToast('Not available for this account', true); return; }
   if(state.importProgress && state.importProgress.active){ showToast('Brands Excel import is already running'); return; }
@@ -10203,22 +10140,28 @@ function importPriceChanged(oldPrice, newPrice){
   return String(oldPrice) !== String(newPrice);
 }
 function analyzeImportRows(rows, priceCol){
-  const out = { rows: rows.length, noBarcode: 0, dupBarcodes: 0, existing: 0, newProducts: 0, qtyChanges: 0, qtySame: 0, blankQty: 0, negativeQty: 0,
-                priceColumn: !!priceCol, blankPrice: 0, priceChanges: 0, parties: {} };
-  const seen = new Set();
-  rows.forEach(function(r){
+  const out = { rows: rows.length, noBarcode: 0, dupBarcodes: 0, invalidQty: 0, existing: 0, newProducts: 0, qtyChanges: 0, qtySame: 0, blankQty: 0, negativeQty: 0,
+                priceColumn: !!priceCol, blankPrice: 0, priceChanges: 0, parties: {}, problems: [] };
+  const seen = new Map();
+  const addProblem = function(kind, rowNo, barcode, desc){ if(out.problems.length < 12) out.problems.push({ kind: kind, row: rowNo, barcode: barcode || '', desc: String(desc || '').slice(0, 30) }); };
+  rows.forEach(function(r, idx){
+    const rowNo = idx + 2; // row number as seen in Excel (row 1 is the header)
     const barcode = normalizeBarcode13(pick(r, ['Barcode','barcode','BARCODE']));
-    if(!barcode){ out.noBarcode++; return; }
-    if(seen.has(barcode)) out.dupBarcodes++;
-    seen.add(barcode);
+    const descText = pick(r, ['Description','Product','description','product']);
+    if(!barcode){ out.noBarcode++; addProblem('Missing barcode', rowNo, '', descText); return; }
+    if(seen.has(barcode)){ out.dupBarcodes++; addProblem('Duplicate barcode (same as row ' + seen.get(barcode) + ')', rowNo, barcode, descText); }
+    else seen.set(barcode, rowNo);
     const existing = BARCODE_INDEX.get(barcode);
     const hasExisting = !!(existing && existing.length);
     if(hasExisting) out.existing++; else out.newProducts++;
 
     const qtyStr = pick(r, ['Stock Qty','Quantity','Qty','stock qty','quantity','qty']);
     if(qtyStr === ''){ out.blankQty++; }
+    else if(!/^-?\d+(\.\d+)?$/.test(String(qtyStr).replace(/,/g, '').trim())){
+      out.invalidQty++; addProblem('Stock is not a number: ' + String(qtyStr).slice(0, 12), rowNo, barcode, descText);
+    }
     else {
-      const q = parseFloat(qtyStr) || 0;
+      const q = parseFloat(String(qtyStr).replace(/,/g, '')) || 0;
       if(q < 0) out.negativeQty++;
       if(hasExisting){
         const oldQ = stockOverrides.hasOwnProperty(barcode) ? stockOverrides[barcode] : effectiveQty(existing[0]);
@@ -10250,10 +10193,11 @@ function showImportPreview(a, fileName){
       return '<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid rgba(128,128,128,.25);"><span>' + esc(label) + '</span><b' + (warn && value ? ' style="color:#ff6b6b;"' : '') + '>' + esc(String(value)) + '</b></div>';
     };
     const warnings = [];
+    const blocked = !!(a.noBarcode || a.dupBarcodes || a.invalidQty);
     if(!a.priceColumn) warnings.push('No Price column found, so prices will NOT change.');
-    if(a.noBarcode === a.rows) warnings.push('No row has a valid barcode. Nothing will be imported.');
-    else if(a.noBarcode) warnings.push(a.noBarcode + ' row(s) have no valid barcode and will be skipped.');
-    if(a.dupBarcodes) warnings.push(a.dupBarcodes + ' barcode(s) appear more than once. The last row wins.');
+    if(a.noBarcode) warnings.push(a.noBarcode + ' row(s) have no barcode.');
+    if(a.dupBarcodes) warnings.push(a.dupBarcodes + ' row(s) repeat a barcode already in the file.');
+    if(a.invalidQty) warnings.push(a.invalidQty + ' row(s) have a stock value that is not a number.');
     if(a.negativeQty) warnings.push(a.negativeQty + ' row(s) have negative stock.');
     if(a.priceColumn && a.blankPrice) warnings.push(a.blankPrice + ' row(s) have a blank price. Their current price is kept.');
     if(a.blankQty) warnings.push(a.blankQty + ' row(s) have blank stock. Their current stock is kept.');
@@ -10267,16 +10211,17 @@ function showImportPreview(a, fileName){
       if(partyNames.length > 8) partyHtml += '<div style="opacity:.7;">+ ' + (partyNames.length - 8) + ' more part' + (partyNames.length - 8 === 1 ? 'y' : 'ies') + '</div>';
     }
     const warnHtml = warnings.length ? '<div style="margin:12px 0 4px;padding:8px 10px;border-radius:10px;background:rgba(255,107,107,.12);font-size:13px;line-height:1.45;">' + warnings.map(function(w){ return '⚠ ' + esc(w); }).join('<br>') + '</div>' : '';
+    const problemHtml = blocked && a.problems && a.problems.length ? '<div style="margin:8px 0;font-size:12px;line-height:1.5;">' + a.problems.map(function(x){ return '<div style="padding:3px 0;border-bottom:1px solid rgba(128,128,128,.2);"><b>Row ' + x.row + '</b> · ' + esc(x.kind) + (x.barcode ? ' · ' + esc(x.barcode) : '') + (x.desc ? '<div style="opacity:.7;">' + esc(x.desc) + '</div>' : '') + '</div>'; }).join('') + (a.noBarcode + a.dupBarcodes + a.invalidQty > a.problems.length ? '<div style="opacity:.7;padding-top:4px;">… and more</div>' : '') + '</div>' : '';
     openActionModal(
-      '<div style="font-weight:800;font-size:18px;margin-bottom:4px;">Import preview</div>' +
-      '<div style="font-size:12px;opacity:.7;margin-bottom:10px;word-break:break-all;">' + esc(fileName || '') + ' · nothing is saved until you tap Apply</div>' +
+      '<div style="font-weight:800;font-size:18px;margin-bottom:4px;">' + (blocked ? 'Import blocked — fix the Excel file' : 'Import preview') + '</div>' +
+      '<div style="font-size:12px;opacity:.7;margin-bottom:10px;word-break:break-all;">' + esc(fileName || '') + (blocked ? ' · nothing was changed' : ' · nothing is saved until you tap Apply') + '</div>' +
       '<div style="font-size:14px;max-height:55vh;overflow:auto;">' +
       row('Rows in file', a.rows) + row('Existing products', a.existing) + row('New products', a.newProducts) +
       row('Stock will change', a.qtyChanges) + row('Stock unchanged', a.qtySame) + row('Prices will change', a.priceChanges) +
-      partyHtml + warnHtml + '</div>' +
+      (blocked ? '' : partyHtml) + warnHtml + problemHtml + '</div>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">' +
-      '<button class="btn btn-ghost" onclick="resolveAppConfirm(false)">Cancel</button>' +
-      '<button class="btn btn-accent" onclick="resolveAppConfirm(true)">Apply import</button></div>'
+      '<button class="btn btn-ghost" onclick="resolveAppConfirm(false)">' + (blocked ? 'Close' : 'Cancel') + '</button>' +
+      (blocked ? '' : '<button class="btn btn-accent" onclick="resolveAppConfirm(true)">Apply import</button>') + '</div>'
     );
   });
 }
@@ -10303,36 +10248,6 @@ function canonicalizeImportRows(rows){
     return out;
   });
 }
-function cancelAIExcelApproval(){
-  const resolve = state._aiExcelApprovalResolve; state._aiExcelApprovalResolve = null; closeActionModal(); if(resolve) resolve(false);
-}
-function confirmAIExcelApproval(){
-  const resolve = state._aiExcelApprovalResolve; state._aiExcelApprovalResolve = null; closeActionModal();
-  if(resolve) resolve(true);
-}
-function requestAIExcelApproval(preview){
-  return new Promise(function(resolve){
-    state._aiExcelApprovalResolve = resolve;
-    const sample = (preview.samples || []).slice(0, 5).map(function(item){
-      return '<div style="padding:6px 0;border-top:1px solid var(--border2);font-size:11px;"><b>Row ' + item.row + '</b> · ' + esc(item.description || item.barcode || item.art || 'Unknown') + ' · ' + (item.quarantined ? '<span style="color:var(--red);">QUARANTINE</span>' : '<span style="color:var(--accent);">review</span>') + '</div>';
-    }).join('');
-    openActionModal(
-      '<div style="font-weight:800;font-size:18px;margin-bottom:8px;">AI Safe Import Preview</div>' +
-      '<div style="font-size:12px;line-height:1.5;color:var(--muted);margin-bottom:10px;">' + esc(preview.fileName) + ' will not change data until Admin approval. Blank stock/price values stay untouched. Negative, duplicate, and missing-identifier rows remain quarantined.</div>' +
-      '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:7px;margin-bottom:10px;">' +
-      '<div class="bento-tile small"><div class="bento-label">Workbook rows</div><div class="bento-value">' + preview.rows + '</div></div>' +
-      '<div class="bento-tile small"><div class="bento-label">Stock mismatch</div><div class="bento-value">' + preview.stockMismatches + '</div></div>' +
-      '<div class="bento-tile small"><div class="bento-label">Price mismatch</div><div class="bento-value">' + preview.priceMismatches + '</div></div>' +
-      '<div class="bento-tile small"><div class="bento-label">Quarantined</div><div class="bento-value" style="color:' + (preview.quarantined ? 'var(--red)' : 'var(--green)') + ';">' + preview.quarantined + '</div></div>' +
-      '</div>' +
-      '<div style="font-size:11px;color:var(--muted);line-height:1.5;margin-bottom:8px;">New products: <b>' + preview.newProducts + '</b> · Blank values preserved: <b>' + preview.blankPreserved + '</b> · Existing products not in workbook remain untouched: <b>' + preview.existingNotInWorkbook + '</b><br>Firestore active version: <b style="word-break:break-all;">' + esc(preview.activeVersion || 'Not loaded') + '</b></div>' +
-      (sample ? '<div style="max-height:140px;overflow:auto;margin-bottom:10px;">' + sample + '</div>' : '') +
-      '<div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" onclick="cancelAIExcelApproval()">Cancel</button><button class="btn btn-accent" onclick="confirmAIExcelApproval()">Approve Guarded Import</button></div>'
-    );
-  });
-}
-
-
 async function handleLocalImportExcel(fileInput){
   if(state.user && state.user.role === 'promoter'){ showToast('Not available for this account', true); if(fileInput) fileInput.value=''; return; }
   if(state.importProgress && state.importProgress.active){ showToast('Brands Excel import is already running'); if(fileInput) fileInput.value=''; return; }
@@ -10360,8 +10275,9 @@ async function handleLocalImportExcel(fileInput){
     });
 
     const importPreview = analyzeImportRows(rows, priceCol);
-    if(!(await showImportPreview(importPreview, file.name))){
-      showToast('Import cancelled. Nothing was changed.');
+    const importBlocked = !!(importPreview.noBarcode || importPreview.dupBarcodes || importPreview.invalidQty);
+    if(!(await showImportPreview(importPreview, file.name)) || importBlocked){
+      showToast(importBlocked ? 'Import blocked. Nothing was changed.' : 'Import cancelled. Nothing was changed.', importBlocked);
       fileInput.value = '';
       return;
     }
