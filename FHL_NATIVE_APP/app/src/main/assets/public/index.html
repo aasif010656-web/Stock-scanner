@@ -7225,7 +7225,7 @@ async function refreshStockNow(){
   if(typeof hasBrandsCloudPending === 'function' && hasBrandsCloudPending()){
     showToast('Uploading the changes waiting on this device...');
     try{
-      const up = await Promise.race([ syncBrandsStateToCloud(), new Promise(function(r){ setTimeout(function(){ r('timeout'); }, 40000); }) ]);
+      const up = await Promise.race([ syncBrandsStateToCloud(), new Promise(function(r){ setTimeout(function(){ r('timeout'); }, 120000); }) ]);
       if(up === 'timeout') throw new Error('Upload is taking too long');
       if(up !== true) throw new Error('Cloud publisher is not ready');
       showToast('✓ Waiting changes uploaded');
@@ -7503,9 +7503,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.2.2';
-const UPDATE_CHECK_VERSION = '6.2.2';
-const APP_BUILD = '213';
+const APP_VERSION = '6.2.3';
+const UPDATE_CHECK_VERSION = '6.2.3';
+const APP_BUILD = '214';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -13995,7 +13995,22 @@ function showStartupRecovery(error){
       ctx.cloudRoot = undefined; ctx.cloudVersions = undefined; render();
     },
     checkCloud: function(){ if(typeof fbBrandsDocRef==='undefined' || !fbBrandsDocRef){ showToast('Cloud not ready', true); return; } fbBrandsDocRef.get({source:'server'}).then(function(d){ ctx.cloudRoot = d.exists ? String((d.data()||{}).activeVersion || 'none') : 'no document'; render(); }).catch(function(e){ ctx.cloudRoot = 'error: ' + String(e && e.message || e).slice(0,90); render(); }); },
-    uploadNow: async function(){ try{ showToast('Uploading...'); var r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 40000); })]); if(r === true){ showToast('✓ Uploaded'); } else { showToast('Upload did not finish: ' + r, true); } }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-upload'); }catch(x){} showToast('Failed: ' + String(e && e.message || e).slice(0,110), true); } ctx.cloudRoot = undefined; render(); },
+    uploadNow: async function(){
+      if(window._fhlUploadNowRunning){ showToast('Upload is already running. Please wait.'); return; }
+      window._fhlUploadNowRunning = true;
+      var savedDoc = fbBrandsDocRef, savedVers = fbBrandsVersionsRef;
+      try{
+        showToast('Uploading... this can take up to 3 minutes');
+        // Use a brand-new Firestore instance with no listeners: the main one can be stuck ("invalid stream token").
+        var app2 = fhlCleanApp('upload-' + Date.now());
+        fbBrandsDocRef = app2.firestore().collection('stockScannerApp').doc('brandsData');
+        fbBrandsVersionsRef = fbBrandsDocRef.collection('versions');
+        var r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 180000); })]);
+        if(r === true){ showToast('✓ Uploaded'); } else { showToast('Upload did not finish: ' + r, true); }
+      }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-upload'); }catch(x){} showToast('Failed: ' + String(e && e.message || e).slice(0,110), true); }
+      finally { fbBrandsDocRef = savedDoc; fbBrandsVersionsRef = savedVers; window._fhlUploadNowRunning = false; }
+      ctx.cloudRoot = undefined; render();
+    },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
     makeTopic: function(){ var n = window.FHLApproval.newTopic(); window.FHLApproval.setTopic(n).then(function(){ ctx.apprTopic = n; render(); }).catch(function(){ showToast('Could not save', true); }); }, testNtfy: function(){ if(!ctx.apprTopic) return; fetch('https://ntfy.sh/' + encodeURIComponent(ctx.apprTopic), {method:'POST', headers:{'Title':'FHL login approval','Tags':'key'}, body:'Test: notifications are working.'}).then(function(){ showToast('Test sent'); }).catch(function(){ showToast('Could not send', true); }); }, toggleApproval: function(){ var n = !ctx.apprOn; window.FHLApproval.setEnabled(n).then(function(){ ctx.apprOn = n; try{ addAuditLog('Login Approval', n?'Turned ON':'Turned OFF'); }catch(e){} render(); }).catch(function(){ showToast('Could not save', true); }); }, exportAudit: exportAudit, exportSales: exportSales, revokeOne: revokeOne, revokeMany: revokeMany, render: render, shareText: shareText, copyText: copyText, backup: backup,
     _sum: function(){ return summaryText(summaryData()); }, _priceText: priceText
