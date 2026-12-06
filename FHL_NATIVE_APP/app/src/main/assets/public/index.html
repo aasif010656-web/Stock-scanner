@@ -6382,25 +6382,32 @@ async function verifyBrandsVersionOnServer(versionId, expected){
     const snapDoc = await versionRef.collection('chunks').doc(BRANDS_SNAPSHOT_DOC_ID).get({source:'server'});
     if(!snapDoc.exists) throw new Error('Brands snapshot document missing');
   }
-  for(const kind of Object.keys(kinds)){
+  const checks = [];
+  Object.keys(kinds).forEach(function(kind){
     for(let index=0; index<kinds[kind]; index++){
-      const chunkId = brandsChunkId(kind, index);
-      const chunkSnap = await versionRef.collection('chunks').doc(chunkId).get({source:'server'});
-      if(!chunkSnap.exists) throw new Error('Brands chunk missing: ' + chunkId);
-      if(!Array.isArray((chunkSnap.data() || {}).items)) throw new Error('Brands chunk has invalid items: ' + chunkId);
+      checks.push(async function(){
+        const chunkId = brandsChunkId(kind, index);
+        const chunkSnap = await versionRef.collection('chunks').doc(chunkId).get({source:'server'});
+        if(!chunkSnap.exists) throw new Error('Brands chunk missing: ' + chunkId);
+        if(!Array.isArray((chunkSnap.data() || {}).items)) throw new Error('Brands chunk has invalid items: ' + chunkId);
+      });
     }
-  }
+  });
+  await runBrandsBatched(checks, 6);
   const rootSnap = await fbBrandsDocRef.get({source:'server'});
   const root = rootSnap.exists ? (rootSnap.data() || {}) : {};
   if(String(root.activeVersion || '') !== String(versionId)) throw new Error('Firestore active Brands version was not updated');
   if(root.status !== 'ready') throw new Error('Firestore Brands root is not ready');
   return true;
 }
+var brandsUploadStage = '';
 async function syncBrandsStateToCloudCore(){
+  brandsUploadStage = 'start';
   // Cancel any in-flight listener/refresh read before publishing local edits.
   ++brandsRemoteApplyGeneration;
   persistBrandsLocalState();
   if(!fbReady || !fbBrandsDocRef || !fbBrandsVersionsRef) return false;
+  brandsUploadStage = 'reading cloud version';
   const rootSnap = await fbBrandsDocRef.get({source:'server'});
   const previousRoot = rootSnap.exists ? (rootSnap.data() || {}) : {};
   const previousActiveVersion = String(previousRoot.activeVersion || '');
@@ -6453,6 +6460,7 @@ async function syncBrandsStateToCloudCore(){
   const replaceAll = !!(brandsCloudPending && brandsCloudPending.replaceAll);
   if(previousRoot.activeVersion && !replaceAll){
     try{
+      brandsUploadStage = 'reading cloud data';
       remoteState = await readBrandsStateFromCloud(previousRoot);
     }catch(readError){
       // If the active cloud snapshot is itself broken (a chunk is missing), nobody can read it, so merging
@@ -6479,12 +6487,16 @@ async function syncBrandsStateToCloudCore(){
   const versionId = brandsVersionId();
   const updatedAt = Date.now();
   const versionDoc = fbBrandsVersionsRef.doc(versionId);
+  brandsUploadStage = 'creating version';
   await versionDoc.set({ schemaVersion:BRANDS_STORAGE_VERSION, status:'writing', updatedAt:updatedAt, productChunkCount:chunks.products.length, overrideChunkCount:chunks.overrides.length, productFieldChunkCount:chunks.productFields.length, priceChunkCount:chunks.prices.length });
   const writes = [];
   Object.keys(chunks).forEach(function(kind){ chunks[kind].forEach(function(items, index){ writes.push(function(){ return versionDoc.collection('chunks').doc(brandsChunkId(kind, index)).set({ items:items }); }); }); });
+  brandsUploadStage = 'writing chunks (' + writes.length + ')';
   await runBrandsBatched(writes, 6);
+  brandsUploadStage = 'writing snapshot';
   const brandsSnapshotWritten = await publishBrandsSnapshotDoc(versionDoc, versionId, { products:mergedProducts, overrides:mergedOverrides, productFields:mergedProductFields, prices:mergedPrices });
   const versionMeta = { schemaVersion:BRANDS_STORAGE_VERSION, status:'ready', snapshot:brandsSnapshotWritten, updatedAt:updatedAt, productChunkCount:chunks.products.length, overrideChunkCount:chunks.overrides.length, productFieldChunkCount:chunks.productFields.length, priceChunkCount:chunks.prices.length, productCount:mergedProducts.length, overrideCount:Object.keys(mergedOverrides).length, productFieldCount:Object.keys(mergedProductFields).length, priceCount:Object.keys(mergedPrices).length };
+  brandsUploadStage = 'marking ready';
   await versionDoc.set(versionMeta, {merge:true});
   // Activate only if the root is still the version we read before building this
   // snapshot. This prevents a stale device from activating an older snapshot
@@ -6496,7 +6508,9 @@ async function syncBrandsStateToCloudCore(){
   if(String(latestRoot.activeVersion || '') !== previousActiveVersion){
     throw new Error('Brands cloud changed during publish; newer active version preserved');
   }
+  brandsUploadStage = 'activating';
   await fbBrandsDocRef.set(Object.assign({ activeVersion:versionId }, versionMeta), {merge:true});
+  brandsUploadStage = 'verifying';
   await verifyBrandsVersionOnServer(versionId, versionMeta);
   stockOverrides = mergedOverrides;
   customProducts = mergedProducts;
@@ -7503,9 +7517,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.2.3';
-const UPDATE_CHECK_VERSION = '6.2.3';
-const APP_BUILD = '214';
+const APP_VERSION = '6.2.4';
+const UPDATE_CHECK_VERSION = '6.2.4';
+const APP_BUILD = '215';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -14006,8 +14020,8 @@ function showStartupRecovery(error){
         fbBrandsDocRef = app2.firestore().collection('stockScannerApp').doc('brandsData');
         fbBrandsVersionsRef = fbBrandsDocRef.collection('versions');
         var r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 180000); })]);
-        if(r === true){ showToast('✓ Uploaded'); } else { showToast('Upload did not finish: ' + r, true); }
-      }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-upload'); }catch(x){} showToast('Failed: ' + String(e && e.message || e).slice(0,110), true); }
+        if(r === true){ showToast('✓ Uploaded'); } else { showToast('Upload did not finish: ' + r + ' at: ' + (brandsUploadStage || '?'), true); }
+      }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-upload'); }catch(x){} showToast('Failed at ' + (brandsUploadStage || '?') + ': ' + String(e && e.message || e).slice(0,90), true); }
       finally { fbBrandsDocRef = savedDoc; fbBrandsVersionsRef = savedVers; window._fhlUploadNowRunning = false; }
       ctx.cloudRoot = undefined; render();
     },
