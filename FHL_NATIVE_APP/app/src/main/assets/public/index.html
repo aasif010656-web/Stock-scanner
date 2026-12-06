@@ -6401,13 +6401,15 @@ async function verifyBrandsVersionOnServer(versionId, expected){
   return true;
 }
 var brandsUploadStage = '';
+var brandsUploadStageToast = false; // true only while the manual 'Upload waiting changes now' runs
+function setBrandsUploadStage(text){ brandsUploadStage = text; if(brandsUploadStageToast){ try{ showToast('Upload: ' + text); }catch(e){} } }
 async function syncBrandsStateToCloudCore(){
-  brandsUploadStage = 'start';
+  setBrandsUploadStage('start');
   // Cancel any in-flight listener/refresh read before publishing local edits.
   ++brandsRemoteApplyGeneration;
   persistBrandsLocalState();
   if(!fbReady || !fbBrandsDocRef || !fbBrandsVersionsRef) return false;
-  brandsUploadStage = 'reading cloud version';
+  setBrandsUploadStage('reading cloud version');
   const rootSnap = await fbBrandsDocRef.get({source:'server'});
   const previousRoot = rootSnap.exists ? (rootSnap.data() || {}) : {};
   const previousActiveVersion = String(previousRoot.activeVersion || '');
@@ -6460,7 +6462,7 @@ async function syncBrandsStateToCloudCore(){
   const replaceAll = !!(brandsCloudPending && brandsCloudPending.replaceAll);
   if(previousRoot.activeVersion && !replaceAll){
     try{
-      brandsUploadStage = 'reading cloud data';
+      setBrandsUploadStage('reading cloud data');
       remoteState = await readBrandsStateFromCloud(previousRoot);
     }catch(readError){
       // If the active cloud snapshot is itself broken (a chunk is missing), nobody can read it, so merging
@@ -6487,16 +6489,16 @@ async function syncBrandsStateToCloudCore(){
   const versionId = brandsVersionId();
   const updatedAt = Date.now();
   const versionDoc = fbBrandsVersionsRef.doc(versionId);
-  brandsUploadStage = 'creating version';
+  setBrandsUploadStage('creating version');
   await versionDoc.set({ schemaVersion:BRANDS_STORAGE_VERSION, status:'writing', updatedAt:updatedAt, productChunkCount:chunks.products.length, overrideChunkCount:chunks.overrides.length, productFieldChunkCount:chunks.productFields.length, priceChunkCount:chunks.prices.length });
   const writes = [];
   Object.keys(chunks).forEach(function(kind){ chunks[kind].forEach(function(items, index){ writes.push(function(){ return versionDoc.collection('chunks').doc(brandsChunkId(kind, index)).set({ items:items }); }); }); });
-  brandsUploadStage = 'writing chunks (' + writes.length + ')';
+  setBrandsUploadStage('writing chunks (' + writes.length + ')');
   await runBrandsBatched(writes, 6);
-  brandsUploadStage = 'writing snapshot';
+  setBrandsUploadStage('writing snapshot');
   const brandsSnapshotWritten = await publishBrandsSnapshotDoc(versionDoc, versionId, { products:mergedProducts, overrides:mergedOverrides, productFields:mergedProductFields, prices:mergedPrices });
   const versionMeta = { schemaVersion:BRANDS_STORAGE_VERSION, status:'ready', snapshot:brandsSnapshotWritten, updatedAt:updatedAt, productChunkCount:chunks.products.length, overrideChunkCount:chunks.overrides.length, productFieldChunkCount:chunks.productFields.length, priceChunkCount:chunks.prices.length, productCount:mergedProducts.length, overrideCount:Object.keys(mergedOverrides).length, productFieldCount:Object.keys(mergedProductFields).length, priceCount:Object.keys(mergedPrices).length };
-  brandsUploadStage = 'marking ready';
+  setBrandsUploadStage('marking ready');
   await versionDoc.set(versionMeta, {merge:true});
   // Activate only if the root is still the version we read before building this
   // snapshot. This prevents a stale device from activating an older snapshot
@@ -6508,9 +6510,9 @@ async function syncBrandsStateToCloudCore(){
   if(String(latestRoot.activeVersion || '') !== previousActiveVersion){
     throw new Error('Brands cloud changed during publish; newer active version preserved');
   }
-  brandsUploadStage = 'activating';
+  setBrandsUploadStage('activating');
   await fbBrandsDocRef.set(Object.assign({ activeVersion:versionId }, versionMeta), {merge:true});
-  brandsUploadStage = 'verifying';
+  setBrandsUploadStage('verifying');
   await verifyBrandsVersionOnServer(versionId, versionMeta);
   stockOverrides = mergedOverrides;
   customProducts = mergedProducts;
@@ -14012,6 +14014,7 @@ function showStartupRecovery(error){
     uploadNow: async function(){
       if(window._fhlUploadNowRunning){ showToast('Upload is already running. Please wait.'); return; }
       window._fhlUploadNowRunning = true;
+      brandsUploadStageToast = true;
       var savedDoc = fbBrandsDocRef, savedVers = fbBrandsVersionsRef;
       try{
         showToast('Uploading... this can take up to 3 minutes');
@@ -14022,7 +14025,7 @@ function showStartupRecovery(error){
         var r = await Promise.race([syncBrandsStateToCloud(), new Promise(function(x){ setTimeout(function(){ x('timeout'); }, 180000); })]);
         if(r === true){ showToast('✓ Uploaded'); } else { showToast('Upload did not finish: ' + r + ' at: ' + (brandsUploadStage || '?'), true); }
       }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-upload'); }catch(x){} showToast('Failed at ' + (brandsUploadStage || '?') + ': ' + String(e && e.message || e).slice(0,90), true); }
-      finally { fbBrandsDocRef = savedDoc; fbBrandsVersionsRef = savedVers; window._fhlUploadNowRunning = false; }
+      finally { brandsUploadStageToast = false; fbBrandsDocRef = savedDoc; fbBrandsVersionsRef = savedVers; window._fhlUploadNowRunning = false; }
       ctx.cloudRoot = undefined; render();
     },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
