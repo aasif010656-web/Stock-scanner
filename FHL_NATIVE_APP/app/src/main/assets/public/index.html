@@ -7291,9 +7291,9 @@ async function retryCloudConnection(options){
     // Brands is the authoritative inventory source. Apply it before the broad
     // shared-data replay; the latter may contain legacy reports/movements and
     // must never keep the user on a stale local stock/price snapshot.
-    await Promise.race([
+    const brandsRefreshed = await Promise.race([
       refreshCanonicalBrandsState(),
-      new Promise(function(resolve){ setTimeout(resolve, 10000); })
+      new Promise(function(resolve){ setTimeout(function(){ resolve(false); }, 10000); })
     ]);
     // The remaining shared-data replay is best-effort. A slow legacy payload
     // must not hold the UI in Connecting forever; its pending markers and the
@@ -7306,6 +7306,13 @@ async function retryCloudConnection(options){
       syncStatus = 'synced';
       clearBrandsCloudSyncError();
       if(!opts.silent) showToast('✓ Connection restored and pending sync completed.');
+    }else if(brandsRefreshed === true && navigator.onLine && !hasBrandsCloudPending()){
+      // The verified server read of the stock (Brands) data just succeeded and nothing from this device is
+      // waiting to upload. The slower legacy replay is best-effort, so it must not keep the header on
+      // "Connecting..." forever. It keeps retrying quietly in the background.
+      syncStatus = 'synced';
+      clearBrandsCloudSyncError();
+      scheduleCloudVerification(30000);
     }else{
       syncStatus = navigator.onLine ? 'connecting' : 'offline';
       scheduleCloudVerification(10000);
@@ -7519,9 +7526,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.2.4';
-const UPDATE_CHECK_VERSION = '6.2.4';
-const APP_BUILD = '215';
+const APP_VERSION = '6.2.5';
+const UPDATE_CHECK_VERSION = '6.2.5';
+const APP_BUILD = '216';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
