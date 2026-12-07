@@ -25,6 +25,16 @@
   else { document.write('<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"><\/script><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"><\/script>'); }
 })();
 </script>
+<script>
+function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === 'supabase' ? 'Supabase' : 'Firebase'; }catch(e){ return 'Firebase'; } }
+function FHLBackendQuick(){
+  var to = fhlBackendName() === 'Supabase' ? 'Firebase' : 'Supabase';
+  if(!confirm('Backend now: ' + fhlBackendName() + '. Switch to ' + to + '?')) return;
+  try{ if(to === 'Supabase') localStorage.setItem('fhl_backend','supabase'); else localStorage.removeItem('fhl_backend'); }catch(e){ alert('Could not save: ' + e.message); return; }
+  location.reload();
+}
+document.addEventListener('DOMContentLoaded', function(){ setInterval(function(){ var el = document.getElementById('backendLine'); if(el && !el.dataset.set){ el.dataset.set = '1'; el.textContent = 'Backend: ' + fhlBackendName() + ' (tap to switch)'; } }, 500); });
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -7554,9 +7564,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.3.0';
-const UPDATE_CHECK_VERSION = '6.3.0';
-const APP_BUILD = '219';
+const APP_VERSION = '6.3.1';
+const UPDATE_CHECK_VERSION = '6.3.1';
+const APP_BUILD = '220';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -10706,6 +10716,7 @@ function renderNow(){
         </div>
         <button class="btn auth-login-btn" id="loginButton" type="button" onclick="submitLogin()">Login</button>
         <div class="auth-created">Created By <strong>Abdul Asif</strong></div>
+        <div id="backendLine" style="text-align:center;font-size:11px;opacity:.55;margin-top:6px;" onclick="FHLBackendQuick()"></div>
         <div class="message" id="message"></div>
       </div>
     </div>`;
@@ -14105,8 +14116,9 @@ function showStartupRecovery(error){
     },
     switchBackend: async function(toSupabase){
       if(!(await appConfirm(toSupabase ? 'Use Supabase on this device? The app reloads. You can switch back any time.' : 'Switch this device back to Firebase? The app reloads.', 'Switch backend'))) return;
-      try{ if(toSupabase) localStorage.setItem('fhl_backend', 'supabase'); else localStorage.removeItem('fhl_backend'); }catch(e){}
-      location.reload();
+      try{ if(toSupabase) localStorage.setItem('fhl_backend', 'supabase'); else localStorage.removeItem('fhl_backend'); }catch(e){ showToast('Could not save backend choice: ' + e.message, true); return; }
+      if((localStorage.getItem('fhl_backend') === 'supabase') !== !!toSupabase){ showToast('Backend choice did not stick', true); return; }
+      setTimeout(function(){ location.reload(); }, 400);
     },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
     makeTopic: function(){ var n = window.FHLApproval.newTopic(); window.FHLApproval.setTopic(n).then(function(){ ctx.apprTopic = n; render(); }).catch(function(){ showToast('Could not save', true); }); }, testNtfy: function(){ if(!ctx.apprTopic) return; fetch('https://ntfy.sh/' + encodeURIComponent(ctx.apprTopic), {method:'POST', headers:{'Title':'FHL login approval','Tags':'key'}, body:'Test: notifications are working.'}).then(function(){ showToast('Test sent'); }).catch(function(){ showToast('Could not send', true); }); }, toggleApproval: function(){ var n = !ctx.apprOn; window.FHLApproval.setEnabled(n).then(function(){ ctx.apprOn = n; try{ addAuditLog('Login Approval', n?'Turned ON':'Turned OFF'); }catch(e){} render(); }).catch(function(){ showToast('Could not save', true); }); }, exportAudit: exportAudit, exportSales: exportSales, revokeOne: revokeOne, revokeMany: revokeMany, render: render, shareText: shareText, copyText: copyText, backup: backup,

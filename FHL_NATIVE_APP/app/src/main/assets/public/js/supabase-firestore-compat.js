@@ -24,7 +24,7 @@
         try{ body = text ? JSON.parse(text) : null; }catch(e){ body = null; }
         if(!res.ok){
           var msg = (body && (body.message || body.error)) || ('HTTP ' + res.status);
-          var err = new Error(String(msg));
+          var err = new Error(String(msg)); try{ window.FHLSupabase.lastError = name + ': ' + msg; }catch(x){}
           err.code = /NOT_FOUND/.test(msg) ? 'not-found' : 'unavailable';
           throw err;
         }
@@ -234,4 +234,5 @@
   var useSb = false;
   try{ useSb = localStorage.getItem('fhl_backend') === 'supabase'; }catch(e){}
   if(useSb || window.__FHL_FORCE_SUPABASE__) window.firebase = makeFirebase();
+  window.FHLSupabase.active = true;
 })();
