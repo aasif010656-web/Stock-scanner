@@ -18,19 +18,40 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
-/* Backend switch: Firebase (default) or Supabase (localStorage fhl_backend = 'supabase'). */
+/* Backend switch: Supabase (default) or Firebase (localStorage fhl_backend = 'firebase'). App updates still use Firebase/GitHub release info. */
 (function(){
-  var sb = false; try{ sb = localStorage.getItem('fhl_backend') === 'supabase'; }catch(e){}
+  var sb = true; try{ sb = localStorage.getItem('fhl_backend') !== 'firebase'; }catch(e){}
   if(sb){ document.write('<script src="js/supabase-firestore-compat.js"><\/script>'); }
   else { document.write('<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"><\/script><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"><\/script>'); }
 })();
 </script>
 <script>
-function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === 'supabase' ? 'Supabase' : 'Firebase'; }catch(e){ return 'Firebase'; } }
+async function fhlReadUpdateInfo(){
+  // Release info is written by CI to Firestore and stays there; read it over the public REST API so it works on either backend.
+  const r = await fetch('https://firestore.googleapis.com/v1/projects/' + firebaseConfig.projectId + '/databases/(default)/documents/appSettings/updateInfo?key=' + encodeURIComponent(firebaseConfig.apiKey), { cache:'no-store' });
+  if(r.status === 404) return { exists:false, data:function(){ return {}; } };
+  if(!r.ok) throw new Error('update info HTTP ' + r.status);
+  const doc = await r.json();
+  function dec(v){
+    if(v == null) return null;
+    if('stringValue' in v) return v.stringValue;
+    if('integerValue' in v) return Number(v.integerValue);
+    if('doubleValue' in v) return v.doubleValue;
+    if('booleanValue' in v) return v.booleanValue;
+    if('nullValue' in v) return null;
+    if('timestampValue' in v) return v.timestampValue;
+    if('arrayValue' in v) return (v.arrayValue.values || []).map(dec);
+    if('mapValue' in v){ const o = {}; const f = v.mapValue.fields || {}; Object.keys(f).forEach(function(k){ o[k] = dec(f[k]); }); return o; }
+    return null;
+  }
+  const out = {}; const fields = doc.fields || {}; Object.keys(fields).forEach(function(k){ out[k] = dec(fields[k]); });
+  return { exists:true, data:function(){ return out; } };
+}
+function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === 'firebase' ? 'Firebase' : 'Supabase'; }catch(e){ return 'Supabase'; } }
 function FHLBackendQuick(){
   var to = fhlBackendName() === 'Supabase' ? 'Firebase' : 'Supabase';
   if(!confirm('Backend now: ' + fhlBackendName() + '. Switch to ' + to + '?')) return;
-  try{ if(to === 'Supabase') localStorage.setItem('fhl_backend','supabase'); else localStorage.removeItem('fhl_backend'); }catch(e){ alert('Could not save: ' + e.message); return; }
+  try{ localStorage.setItem('fhl_backend', to === 'Supabase' ? 'supabase' : 'firebase'); }catch(e){ alert('Could not save: ' + e.message); return; }
   location.reload();
 }
 document.addEventListener('DOMContentLoaded', function(){ setInterval(function(){ var el = document.getElementById('backendLine'); if(el && !el.dataset.set){ el.dataset.set = '1'; el.textContent = 'Backend: ' + fhlBackendName() + ' (tap to switch)'; } }, 500); });
@@ -7564,9 +7585,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.3.1';
-const UPDATE_CHECK_VERSION = '6.3.1';
-const APP_BUILD = '220';
+const APP_VERSION = '6.4.0';
+const UPDATE_CHECK_VERSION = '6.4.0';
+const APP_BUILD = '221';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -9926,7 +9947,7 @@ async function checkForUpdates(isAuto){
 
   try {
     // We'll store update info in a special collection or a fixed document in Firestore
-    const updateDoc = await firebase.firestore().collection('appSettings').doc('updateInfo').get();
+    const updateDoc = await fhlReadUpdateInfo();
     if(updateDoc.exists){
       const data = updateDoc.data();
 	      const latestUrl = resolveLatestUpdateUrl(data);
@@ -13932,9 +13953,9 @@ function showStartupRecovery(error){
     t += '</div>';
     t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     if(isAdm()){
-      var sbOn = false; try{ sbOn = localStorage.getItem('fhl_backend') === 'supabase'; }catch(e){}
+      var sbOn = fhlBackendName() === 'Supabase';
       t += '<div class="divider-label" style="margin:12px 0 8px;">Backend: ' + (sbOn ? 'Supabase' : 'Firebase') + '</div>';
-      if(!sbOn) t += btn('📦 Copy Firebase data to Supabase','FHLTools.copyToSupabase()','btn-ghost');
+      t += btn('📦 Copy Firebase data to Supabase (overwrites)','FHLTools.copyToSupabase()','btn-ghost');
       t += btn(sbOn ? '↩ Switch this device back to Firebase' : '➡ Switch this device to Supabase','FHLTools.switchBackend('+(sbOn?'false':'true')+')','btn-ghost');
     }
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
@@ -14110,13 +14131,15 @@ function showStartupRecovery(error){
       try{
         showToast('Copying to Supabase...');
         await new Promise(function(res, rej){ if(window.FHLSupabase) return res(); var sc = document.createElement('script'); sc.src = 'js/supabase-firestore-compat.js'; sc.onload = res; sc.onerror = function(){ rej(new Error('shim load failed')); }; document.head.appendChild(sc); });
-        var r = await window.FHLSupabase.migrateFromFirebase(firebase, function(m, n){ try{ showToast('Supabase copy: ' + m + ' (' + n + ')'); }catch(e){} });
+        var real = await window.FHLSupabase.loadFirebaseSdk();
+        var mapp = real.initializeApp(firebaseConfig, 'migrate-' + Date.now()); try{ mapp.firestore().settings(FHL_FIRESTORE_SETTINGS); }catch(e){}
+        var r = await window.FHLSupabase.migrateFromFirebase({ firestore: function(){ return mapp.firestore(); } }, function(m, n){ try{ showToast('Supabase copy: ' + m + ' (' + n + ')'); }catch(e){} });
         showToast('Copied ' + r.copied + ' documents to Supabase');
       }catch(e){ showToast('Copy failed: ' + (e && e.message || e), true); }
     },
     switchBackend: async function(toSupabase){
       if(!(await appConfirm(toSupabase ? 'Use Supabase on this device? The app reloads. You can switch back any time.' : 'Switch this device back to Firebase? The app reloads.', 'Switch backend'))) return;
-      try{ if(toSupabase) localStorage.setItem('fhl_backend', 'supabase'); else localStorage.removeItem('fhl_backend'); }catch(e){ showToast('Could not save backend choice: ' + e.message, true); return; }
+      try{ localStorage.setItem('fhl_backend', toSupabase ? 'supabase' : 'firebase'); }catch(e){ showToast('Could not save backend choice: ' + e.message, true); return; }
       if((localStorage.getItem('fhl_backend') === 'supabase') !== !!toSupabase){ showToast('Backend choice did not stick', true); return; }
       setTimeout(function(){ location.reload(); }, 400);
     },

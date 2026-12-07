@@ -230,9 +230,20 @@
     return { copied: copied, skipped: skipped };
   }
 
-  window.FHLSupabase = { makeFirebase: makeFirebase, migrateFromFirebase: migrateFromFirebase, rpc: rpc, url: SB_URL };
-  var useSb = false;
-  try{ useSb = localStorage.getItem('fhl_backend') === 'supabase'; }catch(e){}
+  // Loads the real Firebase SDK on demand (for the one-time copy) without replacing the Supabase-backed window.firebase.
+  function loadScript(src){ return new Promise(function(res, rej){ var sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = function(){ rej(new Error('could not load ' + src)); }; document.head.appendChild(sc); }); }
+  async function loadFirebaseSdk(){
+    if(window.__fhlRealFirebase) return window.__fhlRealFirebase;
+    var shim = window.firebase;
+    await loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
+    await loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js');
+    window.__fhlRealFirebase = window.firebase;
+    if(shim) window.firebase = shim;
+    return window.__fhlRealFirebase;
+  }
+  window.FHLSupabase = { makeFirebase: makeFirebase, migrateFromFirebase: migrateFromFirebase, loadFirebaseSdk: loadFirebaseSdk, rpc: rpc, url: SB_URL };
+  var useSb;
+  useSb = true; try{ useSb = localStorage.getItem('fhl_backend') !== 'firebase'; }catch(e){}
   if(useSb || window.__FHL_FORCE_SUPABASE__) window.firebase = makeFirebase();
   window.FHLSupabase.active = true;
 })();
