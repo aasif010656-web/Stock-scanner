@@ -48,13 +48,6 @@ async function fhlReadUpdateInfo(){
   return { exists:true, data:function(){ return out; } };
 }
 function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === 'firebase' ? 'Firebase' : 'Supabase'; }catch(e){ return 'Supabase'; } }
-function FHLBackendQuick(){
-  var to = fhlBackendName() === 'Supabase' ? 'Firebase' : 'Supabase';
-  if(!confirm('Backend now: ' + fhlBackendName() + '. Switch to ' + to + '?')) return;
-  try{ localStorage.setItem('fhl_backend', to === 'Supabase' ? 'supabase' : 'firebase'); }catch(e){ alert('Could not save: ' + e.message); return; }
-  location.reload();
-}
-document.addEventListener('DOMContentLoaded', function(){ setInterval(function(){ var el = document.getElementById('backendLine'); if(el && !el.dataset.set){ el.dataset.set = '1'; el.textContent = 'Backend: ' + fhlBackendName() + ' (tap to switch)'; } }, 500); });
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -10737,7 +10730,6 @@ function renderNow(){
         </div>
         <button class="btn auth-login-btn" id="loginButton" type="button" onclick="submitLogin()">Login</button>
         <div class="auth-created">Created By <strong>Abdul Asif</strong></div>
-        <div id="backendLine" style="text-align:center;font-size:11px;opacity:.55;margin-top:6px;" onclick="FHLBackendQuick()"></div>
         <div class="message" id="message"></div>
       </div>
     </div>`;
@@ -13952,11 +13944,6 @@ function showStartupRecovery(error){
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
     t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
-    if(isAdm()){
-      var sbOn = fhlBackendName() === 'Supabase';
-      t += '<div class="divider-label" style="margin:12px 0 8px;">Backend: ' + (sbOn ? 'Supabase' : 'Firebase') + '</div>';
-      t += btn(sbOn ? '↩ Switch this device back to Firebase' : '➡ Switch this device to Supabase','FHLTools.switchBackend('+(sbOn?'false':'true')+')','btn-ghost');
-    }
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
