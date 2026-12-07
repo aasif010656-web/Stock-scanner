@@ -17,8 +17,14 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script>
+/* Backend switch: Firebase (default) or Supabase (localStorage fhl_backend = 'supabase'). */
+(function(){
+  var sb = false; try{ sb = localStorage.getItem('fhl_backend') === 'supabase'; }catch(e){}
+  if(sb){ document.write('<script src="js/supabase-firestore-compat.js"><\/script>'); }
+  else { document.write('<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"><\/script><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"><\/script>'); }
+})();
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -7548,9 +7554,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.2.7';
-const UPDATE_CHECK_VERSION = '6.2.7';
-const APP_BUILD = '218';
+const APP_VERSION = '6.3.0';
+const UPDATE_CHECK_VERSION = '6.3.0';
+const APP_BUILD = '219';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -13914,6 +13920,12 @@ function showStartupRecovery(error){
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
     t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    if(isAdm()){
+      var sbOn = false; try{ sbOn = localStorage.getItem('fhl_backend') === 'supabase'; }catch(e){}
+      t += '<div class="divider-label" style="margin:12px 0 8px;">Backend: ' + (sbOn ? 'Supabase' : 'Firebase') + '</div>';
+      if(!sbOn) t += btn('📦 Copy Firebase data to Supabase','FHLTools.copyToSupabase()','btn-ghost');
+      t += btn(sbOn ? '↩ Switch this device back to Firebase' : '➡ Switch this device to Supabase','FHLTools.switchBackend('+(sbOn?'false':'true')+')','btn-ghost');
+    }
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
@@ -14081,6 +14093,20 @@ function showStartupRecovery(error){
       }catch(e){ try{ rememberBrandsCloudSyncError(e,'tools-upload'); }catch(x){} showToast('Failed at ' + (brandsUploadStage || '?') + ': ' + String(e && e.message || e).slice(0,90), true); }
       finally { brandsUploadStageToast = false; fbBrandsDocRef = savedDoc; fbBrandsVersionsRef = savedVers; window._fhlUploadNowRunning = false; }
       ctx.cloudRoot = undefined; render();
+    },
+    copyToSupabase: async function(){
+      if(!(await appConfirm('Copy all current Firebase data (settings, Brands, stock movement, reports, PDFs) to Supabase? Existing Supabase copies are overwritten. Firebase is not changed.', 'Copy to Supabase'))) return;
+      try{
+        showToast('Copying to Supabase...');
+        await new Promise(function(res, rej){ if(window.FHLSupabase) return res(); var sc = document.createElement('script'); sc.src = 'js/supabase-firestore-compat.js'; sc.onload = res; sc.onerror = function(){ rej(new Error('shim load failed')); }; document.head.appendChild(sc); });
+        var r = await window.FHLSupabase.migrateFromFirebase(firebase, function(m, n){ try{ showToast('Supabase copy: ' + m + ' (' + n + ')'); }catch(e){} });
+        showToast('Copied ' + r.copied + ' documents to Supabase');
+      }catch(e){ showToast('Copy failed: ' + (e && e.message || e), true); }
+    },
+    switchBackend: async function(toSupabase){
+      if(!(await appConfirm(toSupabase ? 'Use Supabase on this device? The app reloads. You can switch back any time.' : 'Switch this device back to Firebase? The app reloads.', 'Switch backend'))) return;
+      try{ if(toSupabase) localStorage.setItem('fhl_backend', 'supabase'); else localStorage.removeItem('fhl_backend'); }catch(e){}
+      location.reload();
     },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
     makeTopic: function(){ var n = window.FHLApproval.newTopic(); window.FHLApproval.setTopic(n).then(function(){ ctx.apprTopic = n; render(); }).catch(function(){ showToast('Could not save', true); }); }, testNtfy: function(){ if(!ctx.apprTopic) return; fetch('https://ntfy.sh/' + encodeURIComponent(ctx.apprTopic), {method:'POST', headers:{'Title':'FHL login approval','Tags':'key'}, body:'Test: notifications are working.'}).then(function(){ showToast('Test sent'); }).catch(function(){ showToast('Could not send', true); }); }, toggleApproval: function(){ var n = !ctx.apprOn; window.FHLApproval.setEnabled(n).then(function(){ ctx.apprOn = n; try{ addAuditLog('Login Approval', n?'Turned ON':'Turned OFF'); }catch(e){} render(); }).catch(function(){ showToast('Could not save', true); }); }, exportAudit: exportAudit, exportSales: exportSales, revokeOne: revokeOne, revokeMany: revokeMany, render: render, shareText: shareText, copyText: copyText, backup: backup,

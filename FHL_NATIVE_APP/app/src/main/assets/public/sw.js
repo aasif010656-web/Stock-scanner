@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fhl-electronics-v6.1-build-218';
+const CACHE_NAME = 'fhl-electronics-v6.1-build-219';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -6,7 +6,8 @@ const APP_SHELL = [
   '/icon-192.png',
   '/icon-512.png',
   '/login_reference_logo.png',
-  '/js/xlsx.full.min.js'
+  '/js/xlsx.full.min.js',
+  '/js/supabase-firestore-compat.js'
 ];
 
 self.addEventListener('install', (event) => {
