@@ -129,6 +129,13 @@
       return {
         id: parts[parts.length - 1], path: path, firestore: db,
         doc: function(id){ return docRef(db, path + '/' + (id || autoId())); },
+        get: function(){
+          var self = this;
+          return rpc('fs_list', { p: path }).then(function(rows){
+            var docs = (rows || []).map(function(r){ return snapshot(docRef(db, r.path), r); });
+            return { docs: docs, size: docs.length, empty: !docs.length, forEach: function(fn){ docs.forEach(fn); } };
+          });
+        },
         add: function(data){ var r = docRef(db, path + '/' + autoId()); return r.set(data).then(function(){ return r; }); }
       };
     }
