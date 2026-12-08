@@ -5461,6 +5461,16 @@ let customProducts = [];   // user-added new products (from "Add as new product"
 let productFieldOverrides = {};
 let BARCODE_INDEX = new Map();
 
+// Stock overrides are read through the leading-zero-free key first (see effectiveQty), so imports must write that key
+// and remove any other spelling of the same barcode, otherwise an older value keeps winning and totals double count.
+function setOverrideQtyClean(barcode, qty){
+  const key = cleanBC(normalizeBarcode13(barcode)) || String(barcode);
+  stockOverrides[key] = qty;
+  const raw = String(barcode);
+  if(raw !== key && Object.prototype.hasOwnProperty.call(stockOverrides, raw)) delete stockOverrides[raw];
+  const padded = key.length < 13 ? key.padStart(13, '0') : key;
+  if(padded !== key && Object.prototype.hasOwnProperty.call(stockOverrides, padded)) delete stockOverrides[padded];
+}
 function normalizedOverrideBarcode(value){ return cleanBC(normalizeBarcode13(value)); }
 function normalizedPriceKey(value){
   const raw = String(value == null ? '' : value).trim();
@@ -7578,9 +7588,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.4.1';
-const UPDATE_CHECK_VERSION = '6.4.1';
-const APP_BUILD = '222';
+const APP_VERSION = '6.4.2';
+const UPDATE_CHECK_VERSION = '6.4.2';
+const APP_BUILD = '223';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -10429,10 +10439,10 @@ async function handleLocalImportExcel(fileInput){
         // descriptive fields from the imported workbook (notably Sale Date).
         updateImportedProductFields(barcode, r, existing[0]);
         if(qty !== null){
-          const oldQtyForMovement = stockOverrides.hasOwnProperty(barcode) ? stockOverrides[barcode] : effectiveQty(existing[0]);
+          const oldQtyForMovement = effectiveQty(existing[0]);
           recordStockMovement(barcode, oldQtyForMovement, qty, r, priorDayClosingTs);
           repairImportedSaleMovement(barcode, existing[0], qty, r);
-          stockOverrides[barcode] = qty;
+          setOverrideQtyClean(barcode, qty);
           updated++;
           latestUpdatedRows++;
           latestUpdatedQtyTotal += qty;
@@ -10471,7 +10481,7 @@ async function handleLocalImportExcel(fileInput){
           }
           // Also index this barcode to the same product
           BARCODE_INDEX.set(barcode, [autoMergeTarget]);
-          if(qty !== null){ stockOverrides[barcode] = qty; latestUpdatedRows++; latestUpdatedQtyTotal += qty; latestUpdatedValueTotal += latestRowValue; }
+          if(qty !== null){ setOverrideQtyClean(barcode, qty); latestUpdatedRows++; latestUpdatedQtyTotal += qty; latestUpdatedValueTotal += latestRowValue; }
           merged++;
         } else {
           const newRow = {
@@ -12303,6 +12313,22 @@ function iosSwitchHtml(isOn, onclick){
   return '<button class="ios-switch' + (isOn ? ' on' : '') + '" onclick="' + onclick + '"></button>';
 }
 
+function renderAboutSection(){
+  const row = function(k, v){ return '<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px;"><span style="color:var(--muted);">' + esc(k) + '</span><span style="text-align:right;font-weight:600;word-break:break-word;">' + v + '</span></div>'; };
+  const link = function(url, text){ return '<a href="' + esc(url) + '" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;">' + esc(text || url) + '</a>'; };
+  const platform = (window.AndroidNative || window.UpdateBridge) ? 'Android app' : 'Web app';
+  let h = '<div class="ios-section-title">About</div><div class="ios-group" style="padding:14px;">';
+  h += '<div style="font-weight:800;font-size:14px;margin:0 0 4px;">App</div>';
+  h += row('Name', 'Grand Hyper · FHL Electronics Stock Scanner') + row('Version', 'v' + esc(APP_VERSION) + ' (build ' + esc(APP_BUILD) + ')') + row('Running as', platform) + row('Created by', 'Abdul Asif');
+  h += '<div style="font-weight:800;font-size:14px;margin:12px 0 4px;">Supabase (data)</div>';
+  h += row('Project', 'fhl-stock') + row('Region', 'ap-south-1 (Mumbai)') + row('Storage', 'Postgres table fs_docs') + row('Sync', 'Live checks every few seconds') + row('Connection', esc(String((typeof syncStatus !== 'undefined' && syncStatus) || 'unknown')));
+  h += '<div style="font-weight:800;font-size:14px;margin:12px 0 4px;">GitHub (code &amp; updates)</div>';
+  h += row('Repository', link('https://github.com/aasif010656-web/Stock-scanner', 'aasif010656-web/Stock-scanner')) + row('Releases', link('https://github.com/aasif010656-web/Stock-scanner/releases', 'APK downloads')) + row('Update info', 'Firebase appSettings/updateInfo');
+  h += '<div style="font-weight:800;font-size:14px;margin:12px 0 4px;">Claude (AI assistant)</div>';
+  h += row('Role', 'Helped build and maintain this app') + row('Made by', 'Anthropic');
+  h += '</div>';
+  return h;
+}
 function renderSettings(){
   let html = '<div style="padding:14px 16px 10px;">';
 
@@ -12411,6 +12437,7 @@ function renderSettings(){
 	    html += '</div>';
 	  }
 
+	  html += renderAboutSection();
 	  html += '<button class="btn btn-ghost" style="width:100%;margin-top:14px;color:var(--red);border:1px solid var(--red);border-radius:14px;padding:13px;" onclick="logout()">Logout</button>';
   html += '</div>';
 
@@ -13943,7 +13970,7 @@ function showStartupRecovery(error){
     if(ctx.cloudVersions){ t += '<div style="'+muted+'margin:8px 0 4px;">Cloud versions (newest first)</div>' + ctx.cloudVersions.map(function(v){ return kv((v.active?'● ':'')+H(v.id.replace('brands_','').slice(-14)), v.status + ' · ' + (v.missing ? v.missing + ' chunk(s) MISSING' : 'all chunks ok')); }).join(''); }
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
-    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
@@ -14128,6 +14155,23 @@ function showStartupRecovery(error){
       try{ localStorage.setItem('fhl_backend', toSupabase ? 'supabase' : 'firebase'); }catch(e){ showToast('Could not save backend choice: ' + e.message, true); return; }
       if((localStorage.getItem('fhl_backend') === 'supabase') !== !!toSupabase){ showToast('Backend choice did not stick', true); return; }
       setTimeout(function(){ location.reload(); }, 400);
+    },
+    cleanDuplicateOverrides: async function(){
+      var keys = Object.keys(stockOverrides), pairs = [];
+      keys.forEach(function(k){
+        if(k.charAt(0) !== '0') return;
+        var c = cleanBC(k);
+        if(c && c !== k && Object.prototype.hasOwnProperty.call(stockOverrides, c)) pairs.push([k, c]);
+      });
+      if(!pairs.length){ showToast('No duplicate stock entries found'); return; }
+      var differ = pairs.filter(function(p){ return Number(stockOverrides[p[0]]) !== Number(stockOverrides[p[1]]); }).length;
+      var sumBefore = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
+      if(!(await appConfirm(pairs.length + ' products have two stock entries (' + differ + ' with different values). The newer import value is kept, the older duplicate is removed and the total stock stops double counting. Continue?', 'Clean duplicate stock entries'))) return;
+      pairs.forEach(function(p){ stockOverrides[p[1]] = stockOverrides[p[0]]; delete stockOverrides[p[0]]; });
+      var sumAfter = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
+      try{ await saveStockOverrides(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
+      showToast('Cleaned ' + pairs.length + ' entries. Total ' + sumBefore + ' → ' + sumAfter + ' pcs');
+      render();
     },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
     makeTopic: function(){ var n = window.FHLApproval.newTopic(); window.FHLApproval.setTopic(n).then(function(){ ctx.apprTopic = n; render(); }).catch(function(){ showToast('Could not save', true); }); }, testNtfy: function(){ if(!ctx.apprTopic) return; fetch('https://ntfy.sh/' + encodeURIComponent(ctx.apprTopic), {method:'POST', headers:{'Title':'FHL login approval','Tags':'key'}, body:'Test: notifications are working.'}).then(function(){ showToast('Test sent'); }).catch(function(){ showToast('Could not send', true); }); }, toggleApproval: function(){ var n = !ctx.apprOn; window.FHLApproval.setEnabled(n).then(function(){ ctx.apprOn = n; try{ addAuditLog('Login Approval', n?'Turned ON':'Turned OFF'); }catch(e){} render(); }).catch(function(){ showToast('Could not save', true); }); }, exportAudit: exportAudit, exportSales: exportSales, revokeOne: revokeOne, revokeMany: revokeMany, render: render, shareText: shareText, copyText: copyText, backup: backup,
