@@ -49,6 +49,35 @@ async function fhlReadUpdateInfo(){
 }
 function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === 'firebase' ? 'Firebase' : 'Supabase'; }catch(e){ return 'Supabase'; } }
 </script>
+<script>
+/* localStorage can hit its ~5 MB quota (large price/movement caches). The cloud is the source of truth, so free
+   derived caches instead of failing an Excel import. Pending-upload data is never evicted. */
+(function(){
+  var orig = Storage.prototype.setItem;
+  function pending(k){ try{ return !!localStorage.getItem(k); }catch(e){ return false; } }
+  Storage.prototype.setItem = function(key, value){
+    try{ return orig.call(this, key, value); }
+    catch(e){
+      if(this !== window.localStorage || !/quota/i.test(String((e && e.name) || '') + String((e && e.message) || ''))) throw e;
+      var cands = [];
+      for(var i = 0; i < localStorage.length; i++){
+        var k = localStorage.key(i);
+        if(k === key) continue;
+        if(/^report-rows-cache:/.test(k) || ['pdf-imports-cache','scan-log-tombstones-cache','audit-log-cache','scan-log-cache','price-notifs-cache','app-notifications-cache','latest-excel-update-cache'].indexOf(k) >= 0) cands.push(k);
+        else if(k === 'stock-movements-cache' && !pending('stock-movement-cloud-pending-v1')) cands.push(k);
+        else if(k === 'app-reports' && !pending('brands-cloud-pending-v1')) cands.push(k);
+      }
+      cands.sort(function(a, b){ return (localStorage.getItem(b) || '').length - (localStorage.getItem(a) || '').length; });
+      for(var j = 0; j < cands.length; j++){
+        try{ localStorage.removeItem(cands[j]); }catch(x){}
+        try{ return orig.call(this, key, value); }catch(x){}
+      }
+      window.__fhlLocalStorageFull = true;
+      try{ console.warn('localStorage full, not cached: ' + key); }catch(x){}
+    }
+  };
+})();
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -674,6 +703,7 @@ body.native-barcode-scanning #nativeScannerCancel{display:block;}
 #bootSplash.boot-novideo .boot-fallback{display:flex}
 #bootSplash .boot-fallback img{width:min(60vw,260px);height:auto;border-radius:30px;box-shadow:0 10px 40px rgba(255,200,0,.35)}
 #bootSplashStatus{position:absolute;left:0;right:0;bottom:5%;font-size:13px;opacity:.85;letter-spacing:.3px;text-align:center;padding:0 20px;text-shadow:0 1px 6px #000}
+body.role-promoter #navData{display:none!important;}
 </style>
 </head>
 <body>
@@ -7588,9 +7618,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.4.2';
-const UPDATE_CHECK_VERSION = '6.4.2';
-const APP_BUILD = '223';
+const APP_VERSION = '6.4.3';
+const UPDATE_CHECK_VERSION = '6.4.3';
+const APP_BUILD = '224';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -9892,8 +9922,31 @@ function runPromoterSecurityAction(action){
     openPromoterSecurityPassword('log out all', function(){ forceLogoutPromoters(); });
   }
 }
+function endActiveSession(){
+  const id = state.sessionToken;
+  if(!id) return;
+  const now = Date.now();
+  state.activeSessions = (state.activeSessions || []).map(function(x){ return x && x.id === id ? Object.assign({}, x, {loggedOutAt: now}) : x; });
+  if(state.sessionHeartbeat){ clearInterval(state.sessionHeartbeat); state.sessionHeartbeat = null; }
+  state.sessionToken = '';
+  state.sessionLoginTs = 0;
+  if(!fbReady || !fbDocRef) return;
+  // Best effort: tell the cloud this device logged out so Devices / User activity stop counting it.
+  Promise.race([
+    (async function(){
+      const snap = await fbDocRef.get();
+      const cloud = snap.exists ? (snap.data() || {}) : {};
+      const list = Array.isArray(cloud.activeSessions) ? cloud.activeSessions.slice() : [];
+      let touched = false;
+      const updated = list.map(function(x){ if(x && x.id === id){ touched = true; return Object.assign({}, x, {loggedOutAt: now}); } return x; });
+      if(touched) await fbDocRef.set({activeSessions: updated}, {merge:true});
+    })(),
+    new Promise(function(resolve){ setTimeout(resolve, 8000); })
+  ]).catch(function(){});
+}
 function logout(){
   addAuditLog('Logout', 'User logged out');
+  endActiveSession();
   state.user = null;
   localStorage.removeItem('app-user');
   sessionStorage.removeItem('app-user-session');
@@ -10750,6 +10803,7 @@ function renderNow(){
   updateNotificationBadge();
   // Promoters do not get Data, but their party-filtered Price Update history is now inside Log.
   const isPromoter = isPromoterUser();
+  document.body.classList.toggle('role-promoter', !!isPromoter);
   ['navData'].forEach(id=>{
     const el = document.getElementById(id);
     if(el){
@@ -12224,7 +12278,7 @@ function renderActiveSessions(){
   if(!isAdminUser()) return '';
   const now = Date.now();
   const onlineWindow = 2 * 60 * 1000;
-  const sessions = (state.activeSessions || []).filter(s => s && !s.revokedAt && (now - Number(s.lastSeen || 0)) < onlineWindow).sort((a,b) => Number(b.lastSeen||0) - Number(a.lastSeen||0));
+  const sessions = (state.activeSessions || []).filter(s => s && !s.revokedAt && !s.loggedOutAt && (now - Number(s.lastSeen || 0)) < onlineWindow).sort((a,b) => Number(b.lastSeen||0) - Number(a.lastSeen||0));
   let html = '<div class="divider-label">Active Devices</div>';
   if(!sessions.length) return html + '<div class="empty">No active device sessions yet.</div>';
   sessions.forEach(s => {
@@ -12314,10 +12368,11 @@ function iosSwitchHtml(isOn, onclick){
 }
 
 function renderAboutSection(){
+  if(!isAdminUser()) return '';
   const row = function(k, v){ return '<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px;"><span style="color:var(--muted);">' + esc(k) + '</span><span style="text-align:right;font-weight:600;word-break:break-word;">' + v + '</span></div>'; };
   const link = function(url, text){ return '<a href="' + esc(url) + '" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;">' + esc(text || url) + '</a>'; };
   const platform = (window.AndroidNative || window.UpdateBridge) ? 'Android app' : 'Web app';
-  let h = '<div class="ios-section-title">About</div><div class="ios-group" style="padding:14px;">';
+  let h = '<details class="ios-group" style="padding:0;margin-top:14px;"><summary style="padding:14px;cursor:pointer;font-weight:800;font-size:14px;list-style:none;display:flex;justify-content:space-between;align-items:center;"><span>ℹ️ About</span><span style="opacity:.55;font-weight:600;">Tap to open</span></summary><div style="padding:0 14px 14px;">';
   h += '<div style="font-weight:800;font-size:14px;margin:0 0 4px;">App</div>';
   h += row('Name', 'Grand Hyper · FHL Electronics Stock Scanner') + row('Version', 'v' + esc(APP_VERSION) + ' (build ' + esc(APP_BUILD) + ')') + row('Running as', platform) + row('Created by', 'Abdul Asif');
   h += '<div style="font-weight:800;font-size:14px;margin:12px 0 4px;">Supabase (data)</div>';
@@ -12326,7 +12381,7 @@ function renderAboutSection(){
   h += row('Repository', link('https://github.com/aasif010656-web/Stock-scanner', 'aasif010656-web/Stock-scanner')) + row('Releases', link('https://github.com/aasif010656-web/Stock-scanner/releases', 'APK downloads')) + row('Update info', 'Firebase appSettings/updateInfo');
   h += '<div style="font-weight:800;font-size:14px;margin:12px 0 4px;">Claude (AI assistant)</div>';
   h += row('Role', 'Helped build and maintain this app') + row('Made by', 'Anthropic');
-  h += '</div>';
+  h += '</div></details>';
   return h;
 }
 function renderSettings(){
@@ -13834,7 +13889,7 @@ function showStartupRecovery(error){
       var ss = sess.filter(function(x){ return x.username===u; }), last = ss.reduce(function(a,x){ return Math.max(a, Number(x.lastSeen||0)); }, 0);
       var devs = {}; ss.forEach(function(x){ devs[x.deviceId||x.deviceName||'?']=1; });
       var role = ''; try{ role = getUserRole(u); }catch(e){}
-      return { u:u, role:role, last:last, devices:Object.keys(devs).length, actions:logs.filter(function(l){ return l.user===u; }).length, online: ss.some(function(x){ return !x.revokedAt && Date.now()-Number(x.lastSeen||0) < 120000; }) };
+      return { u:u, role:role, last:last, devices:Object.keys(devs).length, actions:logs.filter(function(l){ return l.user===u; }).length, online: ss.some(function(x){ return !x.revokedAt && !x.loggedOutAt && Date.now()-Number(x.lastSeen||0) < 120000; }) };
     }).sort(function(a,b){ return b.last-a.last; });
     t += '<div style="'+muted+'margin-bottom:8px;">'+list.length+' user(s). Last seen comes from logged-in device sessions.</div>';
     list.forEach(function(x){ t += '<div style="'+card+'"><div style="display:flex;justify-content:space-between;"><b>'+(x.online?'<span style="color:#35d07f;">●</span> ':'')+H(x.u)+'</b><span style="'+muted+'">'+H(x.role)+'</span></div><div style="'+muted+'">'+H(ago(x.last))+' · '+x.devices+' device(s) · '+x.actions+' logged action(s)</div></div>'; });
@@ -13855,7 +13910,7 @@ function showStartupRecovery(error){
   }
   function devicesView(){
     var t = top('📱 Devices & logout'), now = Date.now(), mine = state.sessionToken;
-    var sess = (state.activeSessions||[]).filter(function(x){ return x && !x.revokedAt; }).sort(function(a,b){ return Number(b.lastSeen||0)-Number(a.lastSeen||0); });
+    var sess = (state.activeSessions||[]).filter(function(x){ return x && !x.revokedAt && !x.loggedOutAt && now-Number(x.lastSeen||0) < 7*86400000; }).sort(function(a,b){ return Number(b.lastSeen||0)-Number(a.lastSeen||0); });
     t += '<div style="'+muted+'margin-bottom:8px;">'+sess.length+' logged-in session(s). Logging out a device sends that phone back to the login screen.</div>';
     var others = sess.filter(function(x){ return x.id!==mine; });
     if(others.length) t += btn('⏻ Logout all other devices','FHLTools.revokeMany(\'\')','btn-ghost');
@@ -13910,7 +13965,7 @@ function showStartupRecovery(error){
   async function revokeOne(id){ if(!isAdm()) return; await revokeActiveSession(id); render(); }
   async function revokeMany(username){
     if(!isAdm()) return;
-    var ids = (state.activeSessions||[]).filter(function(x){ return x && !x.revokedAt && x.id!==state.sessionToken && (!username || x.username===username); }).map(function(x){ return x.id; });
+    var ids = (state.activeSessions||[]).filter(function(x){ return x && !x.revokedAt && !x.loggedOutAt && Date.now()-Number(x.lastSeen||0) < 7*86400000 && x.id!==state.sessionToken && (!username || x.username===username); }).map(function(x){ return x.id; });
     if(!ids.length){ showToast('No other sessions'); return; }
     if(!(await appConfirm('Logout '+ids.length+' device session(s)'+(username?' of '+username:'')+'?', 'Logout devices'))) return;
     for(var i=0;i<ids.length;i++){ await revokeActiveSession(ids[i]); }
