@@ -7627,9 +7627,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.4.4';
-const UPDATE_CHECK_VERSION = '6.4.4';
-const APP_BUILD = '225';
+const APP_VERSION = '6.4.5';
+const UPDATE_CHECK_VERSION = '6.4.5';
+const APP_BUILD = '226';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -14034,7 +14034,7 @@ function showStartupRecovery(error){
     if(ctx.cloudVersions){ t += '<div style="'+muted+'margin:8px 0 4px;">Cloud versions (newest first)</div>' + ctx.cloudVersions.map(function(v){ return kv((v.active?'● ':'')+H(v.id.replace('brands_','').slice(-14)), v.status + ' · ' + (v.missing ? v.missing + ' chunk(s) MISSING' : 'all chunks ok')); }).join(''); }
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
-    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') + btn('0️⃣ Zero stock missing from Excel','FHLTools.zeroMissingStock()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
@@ -14241,6 +14241,32 @@ function showStartupRecovery(error){
       try{ cloudOk = await saveStockOverrides(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
       showToast((cloudOk ? 'Cloud updated. ' : 'Upload pending. ') + 'Cleaned ' + pairs.length + ' entries. Total ' + sumBefore + ' → ' + sumAfter + ' pcs');
       render();
+    },
+    zeroMissingStock: function(){
+      var inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.xlsx,.xls';
+      inp.onchange = async function(){
+        var f = inp.files && inp.files[0]; if(!f) return;
+        try{
+          var wb = XLSX.read(await f.arrayBuffer(), {type:'array'});
+          var rows = canonicalizeImportRows(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {defval:''}));
+          var inFile = {};
+          rows.forEach(function(r){ var b = cleanBC(normalizeBarcode13(pick(r, ['Barcode','barcode','BARCODE']))); if(b) inFile[b] = 1; });
+          var n = Object.keys(inFile).length;
+          if(n < 500){ showToast('That file has only ' + n + ' barcodes. Choose the full stock Excel.', true); return; }
+          var list = Object.keys(stockOverrides).filter(function(k){ return Number(stockOverrides[k]) !== 0 && !inFile[cleanBC(k)]; });
+          if(!list.length){ showToast('Every product with stock is in this Excel. Nothing to zero.'); return; }
+          var qty = list.reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
+          if(!(await appConfirm(list.length + ' products have stock (' + qty + ' pcs) but are not in ' + f.name + '. Set their stock to 0?', 'Zero missing stock'))) return;
+          var before = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
+          list.forEach(function(k){ stockOverrides[k] = 0; });
+          var ok = false;
+          try{ ok = await saveStockOverrides(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
+          try{ addAuditLog('Zero missing stock', list.length + ' products set to 0 (' + qty + ' pcs) using ' + f.name); }catch(e){}
+          showToast((ok ? 'Cloud updated. ' : 'Upload pending. ') + 'Zeroed ' + list.length + ' products. Total ' + before + ' → ' + (before - qty) + ' pcs');
+          render();
+        }catch(e){ showToast('Failed: ' + (e && e.message || e), true); }
+      };
+      inp.click();
     },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
     makeTopic: function(){ var n = window.FHLApproval.newTopic(); window.FHLApproval.setTopic(n).then(function(){ ctx.apprTopic = n; render(); }).catch(function(){ showToast('Could not save', true); }); }, testNtfy: function(){ if(!ctx.apprTopic) return; fetch('https://ntfy.sh/' + encodeURIComponent(ctx.apprTopic), {method:'POST', headers:{'Title':'FHL login approval','Tags':'key'}, body:'Test: notifications are working.'}).then(function(){ showToast('Test sent'); }).catch(function(){ showToast('Could not send', true); }); }, toggleApproval: function(){ var n = !ctx.apprOn; window.FHLApproval.setEnabled(n).then(function(){ ctx.apprOn = n; try{ addAuditLog('Login Approval', n?'Turned ON':'Turned OFF'); }catch(e){} render(); }).catch(function(){ showToast('Could not save', true); }); }, exportAudit: exportAudit, exportSales: exportSales, revokeOne: revokeOne, revokeMany: revokeMany, render: render, shareText: shareText, copyText: copyText, backup: backup,
