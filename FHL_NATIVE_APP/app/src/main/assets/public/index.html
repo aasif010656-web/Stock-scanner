@@ -6548,6 +6548,15 @@ async function syncBrandsStateToCloudCore(){
   }
   const mergedProducts = replaceAll ? (customProducts || []).slice() : (remoteState ? unionExtraBarcodes(remoteState.customProducts, customProducts, mergeArrayByKey(remoteState.customProducts, customProducts, function(item){ return item && item.SL; }, deletedKeys.customProducts)) : (customProducts || []).slice());
   const mergedOverrides = replaceAll ? Object.assign({}, stockOverrides || {}) : mergeBrandsOverrides(remoteState && remoteState.stockOverrides, stockOverrides);
+  if(!replaceAll){
+    // Zero-padded duplicate keys (0736...) that exist in the cloud but were cleaned on this device must not
+    // come back through the remote merge: this device holds the stripped key, so drop the padded twin.
+    Object.keys(mergedOverrides).forEach(function(k){
+      if(k.charAt(0) !== '0') return;
+      const c = cleanBC(k);
+      if(c && c !== k && Object.prototype.hasOwnProperty.call(stockOverrides || {}, c) && !Object.prototype.hasOwnProperty.call(stockOverrides || {}, k)) delete mergedOverrides[k];
+    });
+  }
   const mergedProductFields = replaceAll ? Object.assign({}, productFieldOverrides || {}) : Object.assign({}, remoteState && remoteState.productFieldOverrides || {}, productFieldOverrides || {});
   const mergedPrices = replaceAll ? Object.assign({}, state.prices || {}) : Object.assign({}, remoteState && remoteState.prices || {}, state.prices || {});
   const chunks = {
@@ -7618,9 +7627,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.4.3';
-const UPDATE_CHECK_VERSION = '6.4.3';
-const APP_BUILD = '224';
+const APP_VERSION = '6.4.4';
+const UPDATE_CHECK_VERSION = '6.4.4';
+const APP_BUILD = '225';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -14218,14 +14227,19 @@ function showStartupRecovery(error){
         var c = cleanBC(k);
         if(c && c !== k && Object.prototype.hasOwnProperty.call(stockOverrides, c)) pairs.push([k, c]);
       });
-      if(!pairs.length){ showToast('No duplicate stock entries found'); return; }
+      if(!pairs.length){
+        showToast('Already clean on this phone. Publishing to cloud...');
+        try{ var okc = await saveStockOverrides(); showToast(okc ? 'Cloud updated: duplicates removed' : 'Upload pending, will retry', !okc); }catch(e){ showToast('Upload failed: ' + (e && e.message || e), true); }
+        render(); return;
+      }
       var differ = pairs.filter(function(p){ return Number(stockOverrides[p[0]]) !== Number(stockOverrides[p[1]]); }).length;
       var sumBefore = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
       if(!(await appConfirm(pairs.length + ' products have two stock entries (' + differ + ' with different values). The newer import value is kept, the older duplicate is removed and the total stock stops double counting. Continue?', 'Clean duplicate stock entries'))) return;
       pairs.forEach(function(p){ stockOverrides[p[1]] = stockOverrides[p[0]]; delete stockOverrides[p[0]]; });
       var sumAfter = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
-      try{ await saveStockOverrides(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
-      showToast('Cleaned ' + pairs.length + ' entries. Total ' + sumBefore + ' → ' + sumAfter + ' pcs');
+      var cloudOk = false;
+      try{ cloudOk = await saveStockOverrides(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
+      showToast((cloudOk ? 'Cloud updated. ' : 'Upload pending. ') + 'Cleaned ' + pairs.length + ' entries. Total ' + sumBefore + ' → ' + sumAfter + ' pcs');
       render();
     },
     discardPending: async function(){ if(!(await appConfirm('Discard the changes this phone could not upload and load the cloud data? You will need to import again.', 'Discard waiting changes'))) return; try{ clearBrandsCloudPending(); try{ clearBrandsCloudSyncError(); }catch(x){} await refreshCanonicalBrandsState(); showToast('✓ Loaded cloud data'); }catch(e){ showToast('Failed: ' + String(e && e.message || e).slice(0,100), true); } ctx.cloudRoot = undefined; render(); try{ window.render && window.render(); }catch(x){} },
