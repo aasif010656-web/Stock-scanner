@@ -9390,7 +9390,10 @@ function mergeSameItemGroups(groups){
       hideBaseRowSL(primary.SL);
     }
     target._extraBarcodes = Array.from(extras);
-    target._sumExtras = true;
+    // Every barcode in the group has the same qty (same stock, listed twice), so the
+    // item keeps ONE qty. Extra barcodes are zeroed so totals never double count.
+    target._sumExtras = false;
+    others.forEach(function(r){ try{ setOverrideQtyClean(r.Barcode, 0); }catch(e){} (r._extraBarcodes || []).forEach(function(b){ try{ setOverrideQtyClean(b, 0); }catch(e){} }); });
     others.forEach(function(r){
       const ci = customProducts.findIndex(function(x){ return x.SL === r.SL; });
       if(ci >= 0){ deletedKeys.customProducts.add(r.SL); customProducts.splice(ci, 1); }
@@ -14206,7 +14209,7 @@ function showStartupRecovery(error){
     if(ctx.cloudVersions){ t += '<div style="'+muted+'margin:8px 0 4px;">Cloud versions (newest first)</div>' + ctx.cloudVersions.map(function(v){ return kv((v.active?'● ':'')+H(v.id.replace('brands_','').slice(-14)), v.status + ' · ' + (v.missing ? v.missing + ' chunk(s) MISSING' : 'all chunks ok')); }).join(''); }
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
-    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') + btn('0️⃣ Zero stock missing from Excel','FHLTools.zeroMissingStock()','btn-ghost') + btn('🔗 Merge same item (ART CODE + name)','FHLTools.mergeSameItems()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') + btn('0️⃣ Zero stock missing from Excel','FHLTools.zeroMissingStock()','btn-ghost') + btn('🔗 Merge same item (code, name, price, cost, qty)','FHLTools.mergeSameItems()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
@@ -14649,7 +14652,7 @@ function showStartupRecovery(error){
         var groups = findSameItemGroups();
         if(!groups.length){ showToast('No items with the same ART CODE and name under different barcodes'); return; }
         var sample = groups.slice(0, 5).map(function(g){ var p = pickMergePrimary(g); return '• ' + String(p.Description || '').slice(0, 40) + ' (' + g.length + ' barcodes)'; }).join('\n');
-        if(!(await appConfirm(groups.length + ' items have the same ART CODE and name under 2+ barcodes. Each becomes ONE item with all its barcodes and the stock of the barcodes added together.\n\n' + sample + (groups.length > 5 ? '\n…' : ''), 'Merge same item'))) return;
+        if(!(await appConfirm(groups.length + ' items have the same ART CODE and name under 2+ barcodes. Each becomes ONE item with all its barcodes. They have the same stock, so the stock is NOT added (no double count).\n\n' + sample + (groups.length > 5 ? '\n…' : ''), 'Merge same item'))) return;
         var n = mergeSameItemGroups(groups);
         rebuildIndex();
         var ok = false;
