@@ -7663,9 +7663,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.5.1';
-const UPDATE_CHECK_VERSION = '6.5.1';
-const APP_BUILD = '229';
+const APP_VERSION = '6.5.2';
+const UPDATE_CHECK_VERSION = '6.5.2';
+const APP_BUILD = '230';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -10610,6 +10610,27 @@ async function handleLocalImportExcel(fileInput){
         // Existing base product: preserve its raw catalogue row but retain newer
         // descriptive fields from the imported workbook (notably Sale Date).
         updateImportedProductFields(barcode, r, existing[0]);
+        // Repair placeholder rows created by older imports ("Imported item" / unbranded)
+        // with the real details from this workbook.
+        try{
+          const ex0src = existing[0];
+          // Edit the stored custom product itself (index rows can be override copies).
+          const ex0 = ex0src && (customProducts.find(function(x){ return x && x.SL === ex0src.SL; }) || null);
+          if(ex0 && String(ex0.SL || '').indexOf('IMPORT-') === 0){
+            const inDesc = String(pick(r, ['Description','Product','description','product']) || '').trim();
+            const inBrand = String(pick(r, ['Brand','brand']) || '').trim();
+            const inParty = String(pick(r, ['Party','party']) || '').trim();
+            const inPartyName = String(pick(r, ['Party Name','partyName','party name']) || '').trim();
+            const inCode = String(pick(r, ['Code','ART CODE','code']) || '').trim();
+            let fixed = false;
+            if(inDesc && (!ex0.Description || ex0.Description === 'Imported item')){ ex0.Description = inDesc; fixed = true; }
+            if(inBrand && (!ex0.Brand || /^OTHERS/i.test(ex0.Brand))){ ex0.Brand = inBrand; fixed = true; }
+            if(inParty && !ex0.Party){ ex0.Party = inParty; fixed = true; }
+            if(inPartyName && !ex0['Party Name']){ ex0['Party Name'] = inPartyName; fixed = true; }
+            if(inCode && !ex0.Product){ ex0.Product = inCode; fixed = true; }
+            if(fixed){ state._namesRepaired = (state._namesRepaired || 0) + 1; }
+          }
+        }catch(e){}
         if(qty !== null){
           const oldQtyForMovement = qtyForBarcode(barcode, existing[0], cleanBC(barcode) === cleanBC(existing[0].Barcode));
           recordStockMovement(barcode, oldQtyForMovement, qty, r, priorDayClosingTs);
