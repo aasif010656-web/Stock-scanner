@@ -348,11 +348,11 @@ button{font-family:'Inter',sans-serif;cursor:pointer;border:none;}
 .toast{
   position:fixed;bottom:78px;left:50%;transform:translateX(-50%);
   background:rgba(58,220,145,0.9);backdrop-filter:blur(14px);color:#06170F;padding:11px 20px;border-radius:22px;font-weight:700;font-size:13px;
-  box-shadow:0 10px 28px rgba(0,0,0,.45);z-index:50;opacity:0;transition:opacity .25s, transform .25s;pointer-events:none;
+  box-shadow:0 10px 28px rgba(0,0,0,.45);z-index:9700;opacity:0;transition:opacity .25s, transform .25s;pointer-events:none;
 }
 .toast.show{opacity:1;transform:translateX(-50%) translateY(-6px);}
 .toast.err{background:rgba(255,107,107,0.92);color:#2B0B0B;}
-.brands-import-feedback{position:fixed;inset:0;z-index:180;display:grid;place-items:center;padding:24px;background:rgba(7,10,18,.54);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);pointer-events:none;}
+.brands-import-feedback{position:fixed;inset:0;z-index:9200;display:grid;place-items:center;padding:24px;background:rgba(7,10,18,.54);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);pointer-events:none;}
 .brands-import-feedback[hidden]{display:none;}
 .brands-import-feedback-card{width:min(360px,100%);padding:22px 20px 18px;border:1px solid rgba(108,125,255,.38);border-radius:24px;background:linear-gradient(145deg,rgba(30,35,57,.98),rgba(16,20,33,.98));box-shadow:0 26px 70px rgba(0,0,0,.48);text-align:center;}
 .brands-import-spinner{width:42px;height:42px;margin:0 auto 14px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--accent);border-right-color:#9A8CFF;border-radius:50%;animation:brandsImportSpin .82s linear infinite;}
@@ -451,7 +451,7 @@ button{font-family:'Inter',sans-serif;cursor:pointer;border:none;}
 .backup-note{font-size:11px;color:var(--dim);margin:2px 0 14px;line-height:1.5;}
 .chip-clickable{cursor:pointer;text-decoration:underline;text-decoration-style:dotted;color:var(--accent);background:var(--accent-dim);}
 .detail-value-clickable{cursor:pointer;color:var(--accent);text-decoration:underline;text-decoration-style:dotted;}
-.modal-overlay{display:none;position:fixed;inset:0;background:rgba(5,6,12,.7);backdrop-filter:blur(6px);z-index:100;align-items:center;justify-content:center;padding:20px;}
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(5,6,12,.7);backdrop-filter:blur(6px);z-index:9100;align-items:center;justify-content:center;padding:20px;}
 .modal-overlay.show{display:flex;}
 .modal-box{background:var(--panel,#171a27);border-radius:18px;padding:20px 18px;max-width:96vw;width:min(96vw,520px);max-height:86vh;overflow:auto;position:relative;text-align:center;color:var(--text,#f5f7ff);box-shadow:0 24px 60px rgba(0,0,0,0.5);}
 #actionModal.settings-window .modal-box{width:min(96vw,720px)!important;max-width:720px!important;max-height:min(88vh,860px)!important;padding:0!important;overflow:hidden!important;transform:translateZ(0);}
@@ -7663,9 +7663,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.5.2';
-const UPDATE_CHECK_VERSION = '6.5.2';
-const APP_BUILD = '230';
+const APP_VERSION = '6.6.0';
+const UPDATE_CHECK_VERSION = '6.6.0';
+const APP_BUILD = '231';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -7811,6 +7811,8 @@ let state = {
   logDeviceFilter: 'mine', // 'mine' | 'all'
   brandPartyFilter: '',    // Filter brands by party name or code
   showBrandFilter: false,  // Toggle filter panel in brand explorer
+  showPartyPick: false,
+  brandSortDesc: { az:false, count:true, party:false },
   beepOnScan: true,
   vibrateOnScan: true,
   largeFont: false,
@@ -9179,7 +9181,13 @@ function mergeItemsByProductCode(items){
   return merged;
 }
 
-function setBrandSort(mode){ state.brandSort = mode; render(); }
+function setBrandSort(mode){
+  if(!state.brandSortDesc) state.brandSortDesc = { az:false, count:true, party:false };
+  if(state.brandSort === mode) state.brandSortDesc[mode] = !state.brandSortDesc[mode];
+  else state.brandSort = mode;
+  render();
+}
+function pickBrandParty(code){ state.brandPartyFilter = code || ''; state.showPartyPick = false; render(); }
 function openBrand(name){ state._brandsReturnScrollY = window.scrollY || document.documentElement.scrollTop || 0; state.selectedBrand = name; state.productQuery=''; state.expandedSL=null; state.editingStockBarcode=null; state.editingProductSL=null; state.editProductForm=null; render(); }
 function closeBrand(){ const returnY = Number(state._brandsReturnScrollY || 0); state.selectedBrand=null; render(); requestAnimationFrame(function(){ window.scrollTo(0, returnY); }); }
 function toggleExpand(sl){ state.expandedSL = state.expandedSL===sl ? null : sl; state.editingStockBarcode=null; state.editingProductSL=null; state.editProductForm=null; render(); }
@@ -10715,6 +10723,9 @@ async function handleLocalImportExcel(fileInput){
 
     state.importProgress = { active: false, current: 0, total: 0, label: '' };
     updateBrandsImportFeedback();
+    // Report the same cost value the Stock Summary shows (qty x WAC over live stock),
+    // so the notification, upload card and summary never disagree.
+    try{ const _an = getDashboardAnalytics(); if(_an && Number.isFinite(_an.stockValue) && _an.stockValue > 0){ latestUpdatedValueTotal = Math.round(_an.stockValue * 100) / 100; if(Number.isFinite(_an.totalQty) && _an.totalQty > 0) latestUpdatedQtyTotal = _an.totalQty; } }catch(e){}
     state.latestExcelUpdate = { ts: Date.now(), fileName: file.name, updatedRows: latestUpdatedRows, updatedQtyTotal: latestUpdatedQtyTotal, updatedValueTotal: latestUpdatedValueTotal, uploadedBy: (state.user && state.user.username) || 'Unknown', uploadedRole: (state.user && state.user.role) || 'unknown' };
     try{ localStorage.setItem('latest-excel-update-cache', JSON.stringify(state.latestExcelUpdate)); }catch(e){}
 
@@ -12131,6 +12142,12 @@ function productMatches(r, q){
   return tokens.every(t => haystack.includes(t));
 }
 
+function allBarcodesOf(r){
+  if(r._mergedBarcodes && r._mergedBarcodes.length > 1) return r._mergedBarcodes;
+  const list = r.Barcode ? [r.Barcode] : [];
+  (Array.isArray(r._extraBarcodes) ? r._extraBarcodes : []).forEach(function(b){ if(b && list.indexOf(b) < 0) list.push(b); });
+  return list;
+}
 function renderProductCard(r, showBrandChip){
   const isOpen = state.expandedSL === r.SL;
   const qty = effectiveQty(r);
@@ -12139,12 +12156,15 @@ function renderProductCard(r, showBrandChip){
   html += '<div style="padding:12px 14px;cursor:pointer;" onclick="toggleExpand(\'' + r.SL + '\')">';
   html += '<div class="product-title" style="margin-bottom:4px;">' + esc(r.Description) + '</div>';
   html += '<div class="chip-row" style="margin-bottom:0;">';
-  if(showBrandChip) html += '<span class="chip">' + esc(r.Brand || "OTHERS / UNBRANDED") + '</span>';
+  if(showBrandChip){
+    const ownB = String(r.Brand || '').trim().toUpperCase() === 'GTRON';
+    html += '<span class="chip"' + (ownB ? ' style="border:1px solid #F5B942;color:#F5B942;font-weight:800;"' : '') + '>' + (ownB ? '★ ' : '') + esc(r.Brand || "OTHERS / UNBRANDED") + '</span>';
+  }
   const artCodeValue = String(r.Product || '').trim();
   const artCodeJs = esc(artCodeValue).replace(/'/g,"\\'");
   html += '<span class="chip chip-clickable" onpointerdown="beginIdentifierLongPress(this,\'' + artCodeJs + '\',event)" onpointerup="endIdentifierLongPress(this)" onpointercancel="endIdentifierLongPress(this)" onpointerleave="endIdentifierLongPress(this)" oncontextmenu="event.preventDefault();return false;" onclick="event.stopPropagation();copyTextToClipboard(\'' + artCodeJs + '\')">ART CODE ' + esc(artCodeValue) + '</span>';
   // Show all barcodes: primary + merged/extra barcodes
-  const allBarcodes = r._mergedBarcodes && r._mergedBarcodes.length > 1 ? r._mergedBarcodes : (r.Barcode ? [r.Barcode] : []);
+  const allBarcodes = allBarcodesOf(r);
   allBarcodes.forEach(bc=>{
     const barcodeJs = esc(String(bc || '')).replace(/'/g,"\\'");
     html += '<span class="chip chip-clickable" onpointerdown="beginIdentifierLongPress(this,\'' + barcodeJs + '\',event)" onpointerup="endIdentifierLongPress(this)" onpointercancel="endIdentifierLongPress(this)" onpointerleave="endIdentifierLongPress(this)" oncontextmenu="event.preventDefault();return false;" onclick="event.stopPropagation();openBarcodeModal(\'' + barcodeJs + '\')">🔳 ' + esc(bc) + '</span>';
@@ -12154,7 +12174,7 @@ function renderProductCard(r, showBrandChip){
   if(isOpen){
     html += '<div class="detail-grid" style="padding:0 14px 14px;">';
     // Show all barcodes in expanded view
-    const expandedBarcodes = r._mergedBarcodes && r._mergedBarcodes.length > 1 ? r._mergedBarcodes : (r.Barcode ? [r.Barcode] : []);
+    const expandedBarcodes = allBarcodesOf(r);
     if(expandedBarcodes.length > 1){
       html += detailRow('Barcodes (' + expandedBarcodes.length + ')', expandedBarcodes.join(' / '), true);
     } else {
@@ -12244,18 +12264,19 @@ function renderBrandMainResultsHTML(){
     return html;
   }
   let idx = buildGroupedIndex();
-  if(state.brandSort==='count') idx.sort((a,b)=>b.totalQty-a.totalQty);
-  else if(state.brandSort==='party') idx.sort((a,b)=>{
-    const pa = (a.items[0] && a.items[0]['Party Name']) ? a.items[0]['Party Name'] : '';
-    const pb = (b.items[0] && b.items[0]['Party Name']) ? b.items[0]['Party Name'] : '';
-    return pa.localeCompare(pb);
-  });
-  else idx.sort((a,b)=>a.brand.localeCompare(b.brand));
+  const desc = (state.brandSortDesc || {})[state.brandSort] ? -1 : 1;
+  const partyOf = x => (x.items[0] && x.items[0]['Party Name']) ? x.items[0]['Party Name'] : '';
+  if(state.brandSort==='count') idx.sort((a,b)=>(a.totalQty-b.totalQty)*desc);
+  else if(state.brandSort==='party') idx.sort((a,b)=>partyOf(a).localeCompare(partyOf(b))*desc);
+  else idx.sort((a,b)=>a.brand.localeCompare(b.brand)*desc);
+  // GTRON is our own brand: always first in the brand list.
+  if(state.brandSort !== 'party'){ const gi = idx.findIndex(x => String(x.brand).trim().toUpperCase() === 'GTRON'); if(gi > 0){ idx.unshift(idx.splice(gi,1)[0]); } }
   let html = '';
   if(idx.length===0) html += '<div class="empty">No brands found.</div>';
   idx.forEach(b=>{
-    html += '<div class="brand-card" onclick="openBrand(\'' + b.brand.replace(/'/g,"\\'") + '\')">';
-    html += '<div style="flex:1;min-width:0;"><div class="brand-name">' + esc(b.label) + '</div>';
+    const own = String(b.brand).trim().toUpperCase() === 'GTRON';
+    html += '<div class="brand-card" ' + (own ? 'style="border:1px solid #F5B942;box-shadow:0 0 0 1px rgba(245,185,66,.35),0 6px 18px rgba(245,185,66,.18);background:linear-gradient(135deg,rgba(245,185,66,.14),rgba(245,185,66,.03));" ' : '') + 'onclick="openBrand(\'' + b.brand.replace(/'/g,"\\'") + '\')">';
+    html += '<div style="flex:1;min-width:0;"><div class="brand-name">' + (own ? '★ ' : '') + esc(b.label) + (own ? ' <span style="font-size:10px;font-weight:800;color:#F5B942;letter-spacing:.5px;">OWN BRAND</span>' : '') + '</div>';
     html += '<div class="brand-meta">qty ' + fmtInt(b.totalQty) + ' · value ' + fmtMoney(b.totalValue) + '</div></div></div>';
   });
   return html;
@@ -12305,15 +12326,18 @@ function renderBrands(){
   html += '</div>';
 
   if(!state.brandQuery.trim()){
-    const sortLabels = { count: 'Most Stocked', az: 'A–Z', party: 'By Party' };
-    html += '<div class="sort-row" style="flex-wrap:wrap;gap:8px;">';
-    html += '<button class="sort-btn active" onclick="const modes=[\'count\',\'az\',\'party\']; let next=modes[(modes.indexOf(state.brandSort)+1)%3]; setBrandSort(next);">Sort: ' + sortLabels[state.brandSort] + ' ⇅</button>';
-    html += '<button class="sort-btn' + (state.brandPartyFilter ? ' active' : '') + '" onclick="state.showBrandFilter = !state.showBrandFilter; render();">🔍 Filter' + (state.brandPartyFilter ? ' ✓' : '') + '</button>';
+    const sd = state.brandSortDesc || {};
+    const arrow = m => state.brandSort === m ? (sd[m] ? ' ↓' : ' ↑') : ' ↕';
+    const sb = (m, label) => '<button class="sort-btn' + (state.brandSort === m ? ' active' : '') + '" onclick="setBrandSort(\'' + m + '\')">' + label + arrow(m) + '</button>';
+    html += '<div class="sort-row" style="flex-wrap:wrap;gap:8px;">' + sb('az','A-Z') + sb('count','Stock') + sb('party','Party');
+    html += '<button class="sort-btn' + (state.brandPartyFilter ? ' active' : '') + '" onclick="state.showPartyPick = !state.showPartyPick; render();">🏭 ' + (state.brandPartyFilter ? esc(state.brandPartyFilter) : 'Party') + ' ▾</button>';
     html += '</div>';
-    if(state.showBrandFilter){
-      html += '<div class="search-wrap" style="position:relative;margin-top:6px;"><input type="text" id="brandPartyFilterInput" value="' + esc(state.brandPartyFilter) + '" oninput="setBrandPartyFilter(this.value)" placeholder="Filter by party name or code..." />';
-      if(state.brandPartyFilter) html += '<div class="search-clear" onclick="state.brandPartyFilter=\'\';document.getElementById(\'brandPartyFilterInput\').value=\'\';refreshBrandResults();">✕</div>';
-      html += '</div>';
+    if(state.showPartyPick){
+      const names = {};
+      visibleRowsForUser().forEach(r => { const c = String(r.Party || '').trim(); if(c && !names[c]) names[c] = r['Party Name'] || ''; });
+      const codes = Object.keys(names).sort((a,b)=>String(names[a]||a).localeCompare(String(names[b]||b)));
+      const opt = (code, label, on) => '<div onclick="pickBrandParty(\'' + code.replace(/'/g,"") + '\')" style="padding:11px 12px;border-bottom:1px solid var(--ui-border,#262B3B);cursor:pointer;' + (on ? 'font-weight:800;color:var(--accent,#6C7DFF);' : '') + '">' + esc(label) + '</div>';
+      html += '<div style="max-height:46vh;overflow:auto;border:1px solid var(--ui-border,#262B3B);border-radius:12px;margin:6px 0 4px;background:var(--panel,#1B1F2C);">' + opt('', 'All parties', !state.brandPartyFilter) + codes.map(c => opt(c, c + (names[c] ? ' · ' + names[c] : ''), state.brandPartyFilter === c)).join('') + '</div>';
     }
   }
   html += '<div id="brandResultsWrap">' + renderBrandMainResultsHTML() + '</div>';
@@ -13325,7 +13349,7 @@ function renderLog(){
   if(isStaffOrAdmin()){
     html += '<div class="divider-label">Reports</div><div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;gap:6px;">';
     html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'supplier\')">🏭 Supplier sales</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'dayday\')">📅 Day by day</button>';
-    html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'movers\')">🔥🐌 Fast / slow</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'brandx\')">🏷 Brand Excel</button>';
+    html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'movers\')">🔥🐌 Fast / slow</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'suppx\')">📤 Supplier Excel</button>';
     html += '</div>';
   }
   if(state.lastAction){
@@ -13930,7 +13954,7 @@ function showStartupRecovery(error){
     t += tile('📅','Day by day sales','Every day of a month, tap a day to see items','dayday');
     t += tile('🔥','Fast / slow moving','What sells and what is stuck','movers');
     t += tile('🏷','Brand-wise Excel','Export one brand or all brands and share','brandx');
-    t += tile('☁','Live cloud search','Search the database directly, compare with this phone','cloud');
+    t += tile('📤','Supplier-wise Excel','Export one supplier or all suppliers and share','suppx');
     if(isAdm()){ t += '<div class="divider-label" style="margin:12px 0 8px;">Admin only</div>'; t += tile('📊','Sales report','Party-wise sales, top and slow-moving items','sales'); t += tile('🩺','Cloud sync check','Why an import is not in the cloud, upload or discard','sync'); t += tile('🔐','Login approval','Staff/promoter logins need your approval','approval'); }
     return t + '</div>';
   }
@@ -14219,24 +14243,33 @@ function showStartupRecovery(error){
     return out + '</svg><div style="'+muted+'margin:4px 0 8px;"><span style="color:#6c7cff;">■</span> this month &nbsp; <span style="color:#7c86a6;">■</span> previous month (units per day, max '+fmt(mx)+')</div>';
   }
   function dayArr(list, days){ var a = [], i; for(i=0;i<=days;i++) a[i] = 0; list.forEach(function(s){ a[s.day] += s.units; }); return a; }
+  var ACTIVE_SUP = ['SAN029','M0007','M0080','E0012','IMP003','A0356','INF024','J0005','R0036','F0027','M0020','ASH073','ASH091'];
+  function isOwn(r){ return String((r && r.Brand) || '').trim().toUpperCase() === 'GTRON'; }
+  function supKey(s){ return s.brand && String(s.brand).trim().toUpperCase() === 'GTRON' ? 'GTRON' : s.party; }
+  function supOk(s){ return supKey(s) === 'GTRON' || ACTIVE_SUP.indexOf(s.party) >= 0; }
+  function supOptions(sel){
+    var names = {}; rows().forEach(function(r){ var p = party(r); if(p && !names[p]) names[p] = r['Party Name'] || ''; });
+    return '<option value="">All active suppliers</option><option value="GTRON"'+(sel==='GTRON'?' selected':'')+'>★ GTRON (own brand)</option>' + ACTIVE_SUP.map(function(p){ return '<option value="'+H(p)+'"'+(sel===p?' selected':'')+'>'+H(p+(names[p]?' · '+names[p]:''))+'</option>'; }).join('');
+  }
   function supplierData(){
     var ym = ctx.rm || monthNow(), pv = monthShift(ym, -1), sel = ctx.rp || '', r1 = monthRange(ym), r0 = monthRange(pv);
     var cur = salesIn(r1[0], r1[1]), old = salesIn(r0[0], r0[1]);
-    if(sel){ cur = cur.filter(function(s){ return s.party === sel; }); old = old.filter(function(s){ return s.party === sel; }); }
+    cur = cur.filter(supOk); old = old.filter(supOk);
+    if(sel){ cur = cur.filter(function(s){ return supKey(s) === sel; }); old = old.filter(function(s){ return supKey(s) === sel; }); }
     return {ym:ym, pv:pv, sel:sel, cur:cur, old:old};
   }
   function supplierView(){
     var d = supplierData(), t = top('🏭 Supplier monthly sales');
-    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Month</div><input type="month" style="'+inp+'" value="'+d.ym+'" onchange="FHLTools.set(\'rm\',this.value||\'\')"></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'rp\',this.value)">'+partyOptions(d.sel)+'</select></div></div>';
+    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Month</div><input type="month" style="'+inp+'" value="'+d.ym+'" onchange="FHLTools.set(\'rm\',this.value||\'\')"></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'rp\',this.value)">'+supOptions(d.sel)+'</select></div></div>';
     t += '<div style="'+muted+'margin-bottom:8px;">'+monthLabel(d.ym)+' compared with '+monthLabel(d.pv)+'. Sales come from recorded stock movements; value uses the current price.</div>';
     var cu = d.cur.reduce(function(a,s){return a+s.units;},0), ou = d.old.reduce(function(a,s){return a+s.units;},0), cv = d.cur.reduce(function(a,s){return a+s.value;},0), ov = d.old.reduce(function(a,s){return a+s.value;},0);
     t += '<div style="'+card+'display:flex;justify-content:space-between;"><div><div style="'+muted+'">Units</div><b style="font-size:18px;">'+fmt(cu)+'</b> <span style="color:'+pctColor(cu,ou)+';font-size:12px;">'+pct(cu,ou)+'</span><div style="'+muted+'">was '+fmt(ou)+'</div></div><div style="text-align:right;"><div style="'+muted+'">Value</div><b style="font-size:18px;">'+money(cv)+'</b> <span style="color:'+pctColor(cv,ov)+';font-size:12px;">'+pct(cv,ov)+'</span><div style="'+muted+'">was '+money(ov)+'</div></div></div>';
     var days = monthDays(d.ym), pdays = monthDays(d.pv), pa = dayArr(d.old, pdays);
     t += dayChart(dayArr(d.cur, days), pa, Math.max(days, pdays));
     if(!d.sel){
-      var a = sumBy(d.cur, function(s){return s.party;}), b = sumBy(d.old, function(s){return s.party;}), keys = Object.keys(a).concat(Object.keys(b).filter(function(k){return !a[k];}));
+      var a = sumBy(d.cur, supKey), b = sumBy(d.old, supKey), keys = Object.keys(a).concat(Object.keys(b).filter(function(k){return !a[k];}));
       keys.sort(function(x,y){ return ((a[y]||{units:0}).units) - ((a[x]||{units:0}).units); });
-      t += '<div class="divider-label">By supplier (tap to open)</div>';
+      t += '<div class="divider-label">By supplier / GTRON brand (tap to open)</div>';
       if(!keys.length) t += '<div style="'+muted+'">No sales recorded in these months.</div>';
       keys.slice(0,40).forEach(function(k){ var x = a[k]||{units:0,value:0,items:{}}, y = b[k]||{units:0,value:0}; t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.set(\'rp\',\''+H(k).replace(/\'/g,'')+'\')"><div style="display:flex;justify-content:space-between;"><b>'+H(k)+'</b><span>'+fmt(x.units)+' <span style="color:'+pctColor(x.units,y.units)+';font-size:12px;">'+pct(x.units,y.units)+'</span></span></div><div style="'+muted+'">'+Object.keys(x.items).length+' item(s) · value '+money(x.value)+' · last month '+fmt(y.units)+' units</div></div>'; });
     } else {
@@ -14251,13 +14284,13 @@ function showStartupRecovery(error){
   function supText(){
     var d = supplierData(), cu = d.cur.reduce(function(a,s){return a+s.units;},0), ou = d.old.reduce(function(a,s){return a+s.units;},0), cv = d.cur.reduce(function(a,s){return a+s.value;},0), ov = d.old.reduce(function(a,s){return a+s.value;},0);
     var l = ['FHL ELECTRONICS — '+(d.sel||'All suppliers')+' sales', monthLabel(d.ym)+' vs '+monthLabel(d.pv), 'Units: '+fmt(cu)+' ('+pct(cu,ou)+', was '+fmt(ou)+')', 'Value: '+money(cv)+' ('+pct(cv,ov)+', was '+money(ov)+')'];
-    if(!d.sel){ var a = sumBy(d.cur, function(s){return s.party;}); Object.keys(a).sort(function(x,y){return a[y].units-a[x].units;}).slice(0,15).forEach(function(k){ l.push(k+': '+fmt(a[k].units)+' units · '+money(a[k].value)); }); }
+    if(!d.sel){ var a = sumBy(d.cur, supKey); Object.keys(a).sort(function(x,y){return a[y].units-a[x].units;}).slice(0,15).forEach(function(k){ l.push(k+': '+fmt(a[k].units)+' units · '+money(a[k].value)); }); }
     return l.join('\n');
   }
   function exportSupplier(){
     try{
       var d = supplierData(), wb = XLSX.utils.book_new(), days = Math.max(monthDays(d.ym), monthDays(d.pv));
-      var a = sumBy(d.cur, function(s){return s.party;}), b = sumBy(d.old, function(s){return s.party;}), ks = Object.keys(a).concat(Object.keys(b).filter(function(k){return !a[k];}));
+      var a = sumBy(d.cur, supKey), b = sumBy(d.old, supKey), ks = Object.keys(a).concat(Object.keys(b).filter(function(k){return !a[k];}));
       var s1 = [['Supplier', monthLabel(d.ym)+' units', monthLabel(d.ym)+' value', monthLabel(d.pv)+' units', monthLabel(d.pv)+' value', 'Change %']];
       ks.forEach(function(k){ var x = a[k]||{units:0,value:0}, y = b[k]||{units:0,value:0}; s1.push([k, x.units, Math.round(x.value*100)/100, y.units, Math.round(y.value*100)/100, pct(x.units,y.units)]); });
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s1), 'By supplier');
@@ -14341,8 +14374,27 @@ function showStartupRecovery(error){
       saveXlsx(wb, 'FHL_Movers_'+d.days+'d_'+(d.sel||'ALL')+'.xlsx');
     }catch(e){ showToast('Export failed: '+e.message, true); }
   }
-  function brandList(){ var m = {}; rows().forEach(function(r){ var b = String(r.Brand||'—').trim() || '—'; m[b] = (m[b]||0) + 1; }); return Object.keys(m).sort().map(function(b){ return {name:b, n:m[b]}; }); }
+  function brandList(){ var m = {}; rows().forEach(function(r){ var b = String(r.Brand||'—').trim() || '—'; m[b] = (m[b]||0) + 1; }); return Object.keys(m).sort(function(x,y){ return ((y==='GTRON')-(x==='GTRON')) || (x<y?-1:x>y?1:0); }).map(function(b){ return {name:b, n:m[b]}; }); }
   function brandRows(b){ return rows().filter(function(r){ return !b || (String(r.Brand||'—').trim()||'—') === b; }).filter(function(r){ return !ctx.bInStock || qtyOf(r) > 0; }); }
+  function partyRows(p){ return rows().filter(function(r){ return !p || (p === 'GTRON' ? isOwn(r) : party(r) === p); }).filter(function(r){ return !ctx.bInStock || qtyOf(r) > 0; }); }
+  function suppView(){
+    var sel = ctx.sp||'', t = top('📤 Supplier-wise Excel export');
+    t += '<div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'sp\',this.value)"><option value="">All suppliers (one sheet per supplier)</option><option value="GTRON"'+(sel==='GTRON'?' selected':'')+'>★ GTRON (own brand)</option>'+partyList().map(function(p){ return '<option value="'+H(p.code)+'"'+(sel===p.code?' selected':'')+'>'+H(p.code+(p.name?' · '+p.name:''))+'</option>'; }).join('')+'</select>';
+    t += '<label style="display:flex;gap:8px;align-items:center;margin:0 0 8px;font-size:14px;"><input type="checkbox" '+(ctx.bInStock?'checked':'')+' onchange="FHLTools.set(\'bInStock\',this.checked)"> Only items in stock</label>';
+    var list = partyRows(sel), tq = list.reduce(function(a,r){return a+qtyOf(r);},0);
+    t += '<div style="'+card+'display:flex;justify-content:space-between;"><span>'+list.length+' item(s)</span><b>Stock '+fmt(tq)+'</b></div>';
+    t += btn('⬇ Export Excel and share', 'FHLTools.exportSupp()');
+    return t + '</div>';
+  }
+  function exportSupp(){
+    try{
+      var sel = ctx.sp||'', wb = XLSX.utils.book_new(), nm = function(x){ return String(x).replace(/&amp;/g,'&').replace(/[\\\/\?\*\[\]:]/g,' ').slice(0,31)||'Supplier'; };
+      if(sel){ XLSX.utils.book_append_sheet(wb, brandSheet(partyRows(sel)), nm(sel)); }
+      else { ['GTRON'].concat(partyList().map(function(p){ return p.code; })).forEach(function(p){ var l = partyRows(p); if(l.length) XLSX.utils.book_append_sheet(wb, brandSheet(l), nm(p)); }); }
+      if(!wb.SheetNames.length){ showToast('Nothing to export', true); return; }
+      saveXlsx(wb, 'FHL_Supplier_'+(sel||'ALL').replace(/[^A-Za-z0-9]+/g,'_')+'_'+stamp()+'.xlsx');
+    }catch(e){ showToast('Export failed: '+e.message, true); }
+  }
   function brandView(){
     var sel = ctx.bb||'', t = top('🏷 Brand-wise Excel export');
     t += '<div style="'+muted+'">Brand</div><select style="'+inp+'" onchange="FHLTools.set(\'bb\',this.value)"><option value="">All brands (one sheet per brand)</option>'+brandList().map(function(b){ return '<option value="'+H(b.name)+'"'+(sel===b.name?' selected':'')+'>'+H(b.name)+' ('+b.n+')</option>'; }).join('')+'</select>';
@@ -14366,25 +14418,19 @@ function showStartupRecovery(error){
       saveXlsx(wb, 'FHL_Brand_'+(sel||'ALL').replace(/[^A-Za-z0-9]+/g,'_')+'_'+stamp()+'.xlsx');
     }catch(e){ showToast('Export failed: '+e.message, true); }
   }
-  function cloudSearchView(){
-    var t = top('☁ Live cloud search');
-    t += '<div style="'+muted+'margin-bottom:6px;">Searches the database directly (live stock and price). Compare with what this phone shows.</div>';
-    t += '<div style="display:flex;gap:8px;"><input id="fhlCloudQ" style="'+inp+'flex:1;" placeholder="Name, ART CODE, brand or barcode" value="'+H(ctx.cq||'')+'" onkeydown="if(event.key===\'Enter\')FHLTools.cloudSearch()"><button class="btn" onclick="FHLTools.cloudSearch()">Search</button></div>';
-    if(ctx.cbusy) t += '<div style="'+muted+'margin-top:10px;">Searching…</div>';
-    else if(ctx.cerr) t += '<div style="color:#ff5a5f;margin-top:10px;">'+H(ctx.cerr)+'</div>';
-    else if(ctx.cres){
-      if(!ctx.cres.length) t += '<div style="'+muted+'margin-top:10px;">No match in the cloud.</div>';
-      var idx = rowIdx();
-      ctx.cres.forEach(function(x){
-        var local = idx[bc(x.Barcode)], lq = local ? qtyOf(local) : null, diff = local && Number(lq) !== Number(x.qty);
-        t += '<div style="'+card+'"><b>'+H(x.Description||'')+'</b><div style="'+muted+'">'+H(x.Barcode||'')+((x.extras||[]).length?' / '+H(x.extras.join(' / ')):'')+' · ART '+H(x.Product||'')+' · '+H(x.Brand||'')+' · '+H(x.Party||'')+'</div>';
-        t += '<div style="margin-top:6px;font-weight:700;">Cloud stock '+fmt(x.qty)+' · Price '+H(x.price==null?'–':x.price)+'</div>';
-        t += '<div style="'+muted+(diff?'color:#ff9f43;':'')+'">'+(local ? 'This phone: stock '+fmt(lq)+(diff?' — differs, refresh the app':' ✓ same') : 'Not on this phone')+'</div></div>';
-      });
-    }
+  var stack = [];
+  function itemView(){
+    var r = rowIdx()[bc(ctx.code||'')], t = top('Item');
+    if(!r) return t + '<div style="'+muted+'">Item not found.</div></div>';
+    var bcs = [r.Barcode].concat(r._extraBarcodes||[]).filter(function(b,i,a){ return b && a.indexOf(b) === i; }), q = qtyOf(r), pr = priceOf(r);
+    function f(l, v){ return '<div style="margin:0 0 8px;"><div style="'+muted+'">'+l+'</div><div style="font-size:15px;">'+H(v===undefined||v===null||v===''?'—':v)+'</div></div>'; }
+    t += '<div style="'+card+'"><div style="font-size:17px;font-weight:700;margin-bottom:8px;">'+H(r.Description||'')+'</div>';
+    t += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"><span class="chip">ART CODE '+H(r.Product||'')+'</span>'+bcs.map(function(b){ return '<span class="chip">🔳 '+H(b)+'</span>'; }).join('')+'<span class="chip-accent">Stock Qty '+fmt(q)+'</span></div>';
+    t += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;">'+f(bcs.length>1?'Barcodes ('+bcs.length+')':'Barcode', bcs.join(' / '))+f('Brand', r.Brand)+f('Price', pr)+f('WAC', r.WAC)+f('Party', party(r))+f('Party name', r['Party Name'])+f('GRN number', r['GRN Number'])+f('GRN date', r['GRN Date'])+f('Sale date', r['Sale Date'])+f('Age days', r['Age Days'])+'</div></div>';
+    t += btn('Open in Scan tab', 'FHLTools.openInScan(\''+H(String(r.Barcode).replace(/'/g,''))+'\')', 'btn-ghost');
     return t + '</div>';
   }
-  var views = { cloud:cloudSearchView, supplier:supplierView, dayday:dayView, movers:moversView, brandx:brandView, pricepush:pricepushView, sync:syncView, approval:approvalView, users:usersView, audit:auditView, devices:devicesView, sales:salesView, home:home, low:lowView, price:priceView, summary:summaryView, share:shareView, scans:scansView, dups:dupsView, display:displayView, backup:backupView };
+  var views = { item:itemView, supplier:supplierView, suppx:suppView, dayday:dayView, movers:moversView, brandx:brandView, pricepush:pricepushView, sync:syncView, approval:approvalView, users:usersView, audit:auditView, devices:devicesView, sales:salesView, home:home, low:lowView, price:priceView, summary:summaryView, share:shareView, scans:scansView, dups:dupsView, display:displayView, backup:backupView };
   function render(){ var o = el(), sc = o.scrollTop; try{ o.innerHTML = (views[view]||home)(); }catch(e){ o.innerHTML = top('Tools') + '<div>Could not open: '+H(e.message)+'</div></div>'; } o.scrollTop = sc; }
   function shareText(text){
     if(navigator.share){ navigator.share({text:text}).catch(function(){}); return; }
@@ -14419,23 +14465,19 @@ function showStartupRecovery(error){
     }catch(e){ showToast('Backup failed: ' + e.message, true); }
   }
   window.FHLTools = {
-    open: function(){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; view = 'home'; ctx = {}; el().style.display = 'block'; render(); },
-    close: function(){ var o = document.getElementById('fhlToolsOverlay'); if(o) o.style.display = 'none'; },
-    back: function(){ if(view==='home' || ctx.direct) this.close(); else { view = 'home'; render(); } },
-    openReport: function(v){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; try{ closeActionModal(); }catch(e){} view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
-    cloudSearch: function(){
-      var q = (document.getElementById('fhlCloudQ') || {}).value || ''; ctx.cq = q; ctx.cerr = ''; ctx.cres = null;
-      if(q.trim().length < 2){ ctx.cerr = 'Type at least 2 characters'; render(); return; }
-      if(!(window.FHLSupabase && window.FHLSupabase.rpc && window.FHLSupabase.active !== false)){ ctx.cerr = 'Cloud search needs the Supabase backend'; render(); return; }
-      ctx.cbusy = true; render();
-      window.FHLSupabase.rpc('brands_search', { q: q.trim(), lim: 30 }, 20000).then(function(r){ ctx.cres = r || []; }).catch(function(e){ ctx.cerr = 'Search failed: ' + (e && e.message || e); }).then(function(){ ctx.cbusy = false; render(); });
-    },
-    exportSupplier: exportSupplier, exportDay: exportDay, exportMovers: exportMovers, exportBrand: exportBrand, _supText: supText,
-    openDirect: function(v){ if(!isAdm()) return; try{ closeActionModal(); }catch(e){} view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
+    open: function(){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; stack = []; view = 'home'; ctx = {}; el().style.display = 'block'; render(); },
+    close: function(){ stack = []; var o = document.getElementById('fhlToolsOverlay'); if(o) o.style.display = 'none'; },
+    back: function(){
+      if(stack.length){ var st = stack.pop(); view = st.view; ctx = st.ctx; render(); return; }
+      if(view==='home' || ctx.direct) this.close(); else { view = 'home'; render(); } },
+    openInScan: function(code){ stack = []; this.close(); try{ setTab('scan'); lookupBarcode(code); }catch(e){} },
+    openReport: function(v){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
+    exportSupplier: exportSupplier, exportSupp: exportSupp, exportDay: exportDay, exportMovers: exportMovers, exportBrand: exportBrand, _supText: supText,
+    openDirect: function(v){ if(!isAdm()) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
     go: function(v){ if(/^(users|audit|devices|sales|approval|sync)$/.test(v) && !isAdm()) return; view = v; render(); el().scrollTop = 0; },
     set: function(k, v, keepFocus){ ctx[k] = v; if(keepFocus){ var o = el(), a = document.activeElement, pos = a && a.selectionStart; render(); var i = o.querySelector('input'); if(i){ i.focus(); try{ i.setSelectionRange(pos,pos); }catch(e){} } } else render(); },
     setLimit: function(v){ var n = parseFloat(v); if(!isNaN(n)) localStorage.setItem('fhl-low-stock-limit', String(n)); render(); },
-    openRow: function(code){ this.close(); try{ setTab('scan'); lookupBarcode(code); }catch(e){} },
+    openRow: function(code){ stack.push({view:view, ctx:ctx}); view = 'item'; ctx = {code:code}; render(); el().scrollTop = 0; },
     sendPricePush: function(){
       var items = todayPriceItems(), g = {};
       if(!items.length){ showToast('No price changes today', true); return; }
