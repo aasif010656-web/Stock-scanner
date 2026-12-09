@@ -5570,18 +5570,24 @@ function updateImportedProductFields(barcode, sourceRow, existingRow){
   const key = normalizedOverrideBarcode(barcode);
   if(!key) return false;
   const incomingSaleDate = pick(sourceRow, ['Sale Date','sale date']);
-  if(!incomingSaleDate) return false;
+  const incomingWac = String(pick(sourceRow, ['WAC','wac']) || '').replace(/[^0-9.\-]/g, '');
+  const wacOk = incomingWac !== '' && Number.isFinite(parseFloat(incomingWac));
+  if(!incomingSaleDate && !wacOk) return false;
   const current = Object.assign({}, existingRow || {}, productFieldOverrides[key] || {});
-  const currentTime = importedDateMillis(current['Sale Date']);
-  const incomingTime = importedDateMillis(incomingSaleDate);
-  // Never replace a known newer sale date with an older imported workbook value.
-  if(currentTime && incomingTime && incomingTime < currentTime) return false;
-  const next = Object.assign({}, productFieldOverrides[key] || {}, {
-    'Sale Date': String(incomingSaleDate),
-    'GRN Date': String(pick(sourceRow, ['GRN Date','grn date']) || current['GRN Date'] || ''),
-    'GRN Number': String(pick(sourceRow, ['GRN Number','GRN','grn']) || current['GRN Number'] || ''),
-    'Age Days': String(pick(sourceRow, ['Age Days','age days']) || current['Age Days'] || '')
-  });
+  const next = Object.assign({}, productFieldOverrides[key] || {});
+  // WAC (cost) always follows the latest workbook so Stock Value matches Excel.
+  if(wacOk) next.WAC = incomingWac;
+  if(incomingSaleDate){
+    const currentTime = importedDateMillis(current['Sale Date']);
+    const incomingTime = importedDateMillis(incomingSaleDate);
+    // Never replace a known newer sale date with an older imported workbook value.
+    if(!(currentTime && incomingTime && incomingTime < currentTime)){
+      next['Sale Date'] = String(incomingSaleDate);
+      next['GRN Date'] = String(pick(sourceRow, ['GRN Date','grn date']) || current['GRN Date'] || '');
+      next['GRN Number'] = String(pick(sourceRow, ['GRN Number','GRN','grn']) || current['GRN Number'] || '');
+      next['Age Days'] = String(pick(sourceRow, ['Age Days','age days']) || current['Age Days'] || '');
+    }
+  }
   if(JSON.stringify(productFieldOverrides[key] || {}) === JSON.stringify(next)) return false;
   productFieldOverrides[key] = next;
   return true;
@@ -7657,9 +7663,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.5.0';
-const UPDATE_CHECK_VERSION = '6.5.0';
-const APP_BUILD = '228';
+const APP_VERSION = '6.5.1';
+const UPDATE_CHECK_VERSION = '6.5.1';
+const APP_BUILD = '229';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -11040,7 +11046,7 @@ function getDashboardAnalytics(){
 function renderScan(){
   let html = '';
   const analytics = getDashboardAnalytics();
-  html += '<div class="card" style="margin-bottom:12px;"><div class="product-title" style="margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>📊 Stock Summary</span><button class="btn btn-ghost btn-sm" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? 'Refreshing…' : '🔄 Refresh') + '</button></div><div class="stock-summary-sync" style="font-size:12px;color:var(--muted);margin:-2px 0 8px;">' + syncBadge() + '</div><div class="stats-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"><div class="stat-card"><small>Total Stock</small><b>' + fmtInt(analytics.totalQty) + ' pcs</b></div><div class="stat-card"><small>Stock Value</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div><div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;"><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#7C3AED,#A855F7);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(168,85,247,.2);">Products qty <b style="color:#FFFFFF!important;">' + fmtInt(analytics.productCount) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#DB2777,#F472B6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(244,114,182,.2);">Brand qty <b style="color:#FFFFFF!important;">' + fmtInt(analytics.brandCount) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#0F766E,#14B8A6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(20,184,166,.2);">Home appliances <b style="color:#FFFFFF!important;">' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#1D4ED8,#3B82F6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(59,130,246,.2);">Electronics <b style="color:#FFFFFF!important;">' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div></div>';
+  html += '<div class="card" style="margin-bottom:12px;"><div class="product-title" style="margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>📊 Stock Summary</span><button class="btn btn-ghost btn-sm" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? 'Refreshing…' : '🔄 Refresh') + '</button></div><div class="stock-summary-sync" style="font-size:12px;color:var(--muted);margin:-2px 0 8px;">' + syncBadge() + '</div><div class="stats-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"><div class="stat-card"><small>Total Stock</small><b>' + fmtInt(analytics.totalQty) + ' pcs</b></div><div class="stat-card"><small>Stock Value (cost)</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div><div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;"><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#7C3AED,#A855F7);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(168,85,247,.2);">Products qty <b style="color:#FFFFFF!important;">' + fmtInt(analytics.productCount) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#DB2777,#F472B6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(244,114,182,.2);">Brand qty <b style="color:#FFFFFF!important;">' + fmtInt(analytics.brandCount) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#0F766E,#14B8A6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(20,184,166,.2);">Home appliances <b style="color:#FFFFFF!important;">' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#1D4ED8,#3B82F6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(59,130,246,.2);">Electronics <b style="color:#FFFFFF!important;">' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div></div>';
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
@@ -12557,7 +12563,7 @@ function renderSettings(){
       html += '<div class="ios-section-title">Admin Overview</div><div class="ios-group" style="padding:12px 14px;">';
       html += '<div style="font-weight:800;font-size:14px;margin-bottom:4px;">' + esc(importer) + ' updated Excel</div>';
       html += '<div style="font-size:11px;color:var(--muted);margin-bottom:9px;">' + esc(lastExcel.fileName || 'Brands Excel') + ' · ' + esc(importedAt) + '</div>';
-      html += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;"><div class="bento-tile small" style="min-height:54px;"><div class="bento-label">Rows</div><div class="bento-value">' + Number(lastExcel.updatedRows || 0) + '</div></div><div class="bento-tile small" style="min-height:54px;"><div class="bento-label">Updated Qty</div><div class="bento-value">' + updatedQty.toLocaleString() + '</div></div><div class="bento-tile small" style="min-height:54px;"><div class="bento-label">Updated Value</div><div class="bento-value">' + esc(fmtMoney(updatedValue)) + '</div></div></div>';
+      html += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;"><div class="bento-tile small" style="min-height:54px;"><div class="bento-label">Rows</div><div class="bento-value">' + Number(lastExcel.updatedRows || 0) + '</div></div><div class="bento-tile small" style="min-height:54px;"><div class="bento-label">Updated Qty</div><div class="bento-value">' + updatedQty.toLocaleString() + '</div></div><div class="bento-tile small" style="min-height:54px;"><div class="bento-label">Updated Value (cost)</div><div class="bento-value">' + esc(fmtMoney(updatedValue)) + '</div></div></div>';
       html += '</div>';
     }
     html += '<div class="ios-section-title">Users & Access</div>';
