@@ -6584,6 +6584,19 @@ async function syncBrandsStateToCloudCore(){
   // after another device has completed a newer Excel import.
   // Firestore SDK 10.12.2 can throw "INTERNAL ASSERTION FAILED: Unexpected state" from runTransaction on
   // some devices, so activation uses a fresh server read followed by a plain write instead.
+  if(typeof firebase !== 'undefined' && firebase && typeof firebase.SDK_VERSION === 'string' && firebase.SDK_VERSION.indexOf('fhl-supabase') === 0){
+    // Supabase: check-and-activate in ONE atomic database transaction, so two devices can never both activate a
+    // version built on the same base (the loser keeps the newer active version and retries on top of it).
+    setBrandsUploadStage('activating');
+    await fbBrandsDocRef.firestore.runTransaction(async function(tx){
+      const rootNow = await tx.get(fbBrandsDocRef);
+      const rootData = rootNow.exists ? (rootNow.data() || {}) : {};
+      if(String(rootData.activeVersion || '') !== previousActiveVersion){
+        throw new Error('Brands cloud changed during publish; newer active version preserved');
+      }
+      tx.set(fbBrandsDocRef, Object.assign({ activeVersion:versionId }, versionMeta), {merge:true});
+    });
+  }else{
   const latestRootSnap = await fbBrandsDocRef.get({source:'server'});
   const latestRoot = latestRootSnap.exists ? (latestRootSnap.data() || {}) : {};
   if(String(latestRoot.activeVersion || '') !== previousActiveVersion){
@@ -6591,6 +6604,7 @@ async function syncBrandsStateToCloudCore(){
   }
   setBrandsUploadStage('activating');
   await fbBrandsDocRef.set(Object.assign({ activeVersion:versionId }, versionMeta), {merge:true});
+  }
   setBrandsUploadStage('verifying');
   await verifyBrandsVersionOnServer(versionId, versionMeta);
   stockOverrides = mergedOverrides;
@@ -7218,7 +7232,7 @@ async function pushToCloud(force, suppressToast, options){
     scanLogTombstones = mergeScanLogTombstones(scanLogTombstones, cloudData.scanLogTombstones);
     const deletedScanLogIds = new Set(Object.keys(scanLogTombstones));
     const mergedScanLog = mergeArrayByKey(cloudData.scanLog, scanLog, x=>x.id, deletedScanLogIds);
-    const mergedAuditLog = mergeArrayByKey(cloudData.auditLog, state.auditLog, x=>x.id || (x.action+'|'+x.detail+'|'+x.ts), deletedKeys.auditLog);
+    const mergedAuditLog = mergeArrayByKey(cloudData.auditLog, state.auditLog, auditKey, deletedKeys.auditLog).sort(function(a, b){ return String(b.ts || '').localeCompare(String(a.ts || '')); }).slice(0, 1000);
     const mergedA7Excels = mergeArrayByKey(cloudExcelData.a7Excels || cloudData.a7Excels, state.a7Excels, x=>x.id, deletedKeys.a7Excels);
     const mergedA4Excels = mergeArrayByKey(cloudExcelData.a4Excels || cloudData.a4Excels, state.a4Excels, x=>x.id, deletedKeys.a4Excels);
     priceDeleteTombstones = mergePriceDeleteTombstones(priceDeleteTombstones, cloudData.priceChangeNotificationTombstones);
@@ -7513,15 +7527,31 @@ async function saveOperatorName(){
   try{ localStorage.setItem('operator-name', state.operatorName||''); }catch(e){}
 }
 
+// Stock of ONE barcode: override (stripped key first), then the exact key, then (primary barcode only) the row value.
+function qtyForBarcode(barcode, row, isPrimary){
+  const normalizedBarcode = normalizedOverrideBarcode(barcode);
+  if(normalizedBarcode && stockOverrides.hasOwnProperty(normalizedBarcode)) return Number(stockOverrides[normalizedBarcode]) || 0;
+  if(barcode && stockOverrides.hasOwnProperty(barcode)) return Number(stockOverrides[barcode]) || 0;
+  return isPrimary ? (parseFloat(row && row["Stock Qty"]) || 0) : 0;
+}
+// Stock of the extra barcodes of a merged item (only items merged by the "Merge same item" tool add them up).
+function mergedExtrasQty(row){
+  if(!row || !row._sumExtras || !Array.isArray(row._extraBarcodes)) return 0;
+  const own = normalizedOverrideBarcode(row.Barcode);
+  const seen = {};
+  return row._extraBarcodes.reduce(function(total, b){
+    const k = normalizedOverrideBarcode(b);
+    if(!k || k === own || seen[k]) return total;
+    seen[k] = 1;
+    return total + qtyForBarcode(b, row, false);
+  }, 0);
+}
 function effectiveQty(row){
   // Offline mode intentionally keeps showing the last locally saved stock snapshot.
   // The header label makes it clear that the values are not live.
   // Never replace the last-known/embedded quantity with zero merely because the
   // connection is offline; an offline screen must remain useful and truthful.
-  const normalizedBarcode = normalizedOverrideBarcode(row && row.Barcode);
-  if(normalizedBarcode && stockOverrides.hasOwnProperty(normalizedBarcode)) return stockOverrides[normalizedBarcode];
-  if(row.Barcode && stockOverrides.hasOwnProperty(row.Barcode)) return stockOverrides[row.Barcode];
-  return parseFloat(row["Stock Qty"]) || 0;
+  return qtyForBarcode(row && row.Barcode, row, true) + mergedExtrasQty(row);
 }
 function liveRefQtyForBarcode(barcode){
   const m = BARCODE_INDEX.get(barcode);
@@ -7627,9 +7657,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.4.6';
-const UPDATE_CHECK_VERSION = '6.4.6';
-const APP_BUILD = '227';
+const APP_VERSION = '6.5.0';
+const UPDATE_CHECK_VERSION = '6.5.0';
+const APP_BUILD = '228';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8919,6 +8949,7 @@ async function saveAddProduct(){
   };
   customProducts.push(newRow);
   rebuildIndex();
+  try{ addAuditLog('Product Added', newRow.Description.slice(0,50) + ' (' + newRow.Barcode + '), stock ' + newRow['Stock Qty']); }catch(e){}
   showToast("✓ New product added: " + newRow.Description.slice(0,40));
   state.addProductOpen = false;
   state.notFoundCode = null;
@@ -9289,6 +9320,70 @@ function recordBrandsStockAddition(row, oldQty, newQty){
   };
 }
 
+// ---- Merge items that are the same product under 2+ barcodes (same ART CODE + same description) ----
+function mergeDescKey(d){ return String(d || '').toUpperCase().replace(/\([^)]*\)/g, ' ').replace(/[^A-Z0-9]/g, ''); }
+function findSameItemGroups(){
+  const groups = new Map();
+  getAllRows().forEach(function(r){
+    const code = String(r.Product || '').trim(), dk = mergeDescKey(r.Description);
+    if(!code || dk.length < 6 || r.SL === 'HIDDEN-MARKER') return;
+    const key = code + '|' + dk;
+    if(!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  });
+  return Array.from(groups.values()).filter(function(a){
+    const own = {}; a.forEach(function(r){ own[normalizedOverrideBarcode(r.Barcode)] = 1; });
+    return Object.keys(own).length > 1;
+  });
+}
+function hideBaseRowSL(sl){
+  const r = ALL_ROWS.find(function(x){ return x.SL === sl; });
+  if(!r) return;
+  r._hidden = true;
+  let marker = customProducts.find(function(x){ return x.SL === 'HIDDEN-MARKER'; });
+  if(!marker){
+    marker = {SL:'HIDDEN-MARKER', _hiddenSLs:[], Barcode:'', Product:'', Description:'', Brand:'', 'Stock Qty':'0', 'Stock Value':'0', WAC:'0', LLC:'0', Party:'', 'Party Name':'', 'GRN Number':'', 'GRN Date':'', 'Sale Date':'', 'Age Days':'0'};
+    customProducts.push(marker);
+  }
+  if(!marker._hiddenSLs) marker._hiddenSLs = [];
+  if(marker._hiddenSLs.indexOf(sl) < 0) marker._hiddenSLs.push(sl);
+}
+function pickMergePrimary(group){
+  return group.slice().sort(function(a, b){
+    const pa = /\(/.test(a.Description || '') ? 1 : 0, pb = /\(/.test(b.Description || '') ? 1 : 0;
+    if(pa !== pb) return pa - pb;
+    return effectiveQty(b) - effectiveQty(a);
+  })[0];
+}
+function mergeSameItemGroups(groups){
+  let merged = 0;
+  groups.forEach(function(group){
+    const primary = pickMergePrimary(group);
+    const others = group.filter(function(r){ return r !== primary && normalizedOverrideBarcode(r.Barcode) !== normalizedOverrideBarcode(primary.Barcode); });
+    if(!others.length) return;
+    const extras = new Set(primary._extraBarcodes || []);
+    others.forEach(function(r){ extras.add(r.Barcode); (r._extraBarcodes || []).forEach(function(b){ extras.add(b); }); });
+    extras.delete(primary.Barcode);
+    let target = customProducts.find(function(x){ return x.SL === primary.SL; });
+    if(!target){
+      const base = ALL_ROWS.find(function(x){ return x.SL === primary.SL; });
+      if(!base) return;
+      target = Object.assign({}, primary, {SL:'EDIT-' + primary.SL});
+      customProducts.push(target);
+      hideBaseRowSL(primary.SL);
+    }
+    target._extraBarcodes = Array.from(extras);
+    target._sumExtras = true;
+    others.forEach(function(r){
+      const ci = customProducts.findIndex(function(x){ return x.SL === r.SL; });
+      if(ci >= 0){ deletedKeys.customProducts.add(r.SL); customProducts.splice(ci, 1); }
+      else hideBaseRowSL(r.SL);
+    });
+    merged++;
+  });
+  return merged;
+}
+
 async function saveEditProduct(sl){
   const f = state.editProductForm;
   if(!f) return;
@@ -9322,9 +9417,10 @@ async function saveEditProduct(sl){
       delete stockOverrides[oldBarcode];
       deletedKeys.stockOverrides.add(oldBarcode);
     }
-    const newQty = parseFloat(f.stockQty);
+    let newQty = parseFloat(f.stockQty);
+    if(!isNaN(newQty) && old._sumExtras) newQty = newQty - mergedExtrasQty(old);
     if(!isNaN(newQty) && newQty >= 0){
-      const oldQty = effectiveQty(old);
+      const oldQty = qtyForBarcode(old.Barcode, old, true);
       recordStockMovement(normBarcode, oldQty, newQty);
       recordBrandsStockAddition(Object.assign({}, old, {Barcode:normBarcode, Description:f.description.trim(), Brand:f.brand.trim()}), oldQty, newQty);
       stockOverrides[normBarcode] = newQty;
@@ -9334,6 +9430,7 @@ async function saveEditProduct(sl){
     state.editingProductSL = null; state.editProductForm = null;
     state.selectedBrand = null;
     updateHeaderSub(); render();
+    try{ addAuditLog('Product Edited', f.description.trim().slice(0,50) + ' (' + normBarcode + ')' + (isNaN(parseFloat(f.stockQty)) ? '' : ', stock ' + f.stockQty)); }catch(e){}
     await saveCustomProducts();
     await saveStockOverrides();
     showToast(syncStatus === 'synced' ? '✓ Product updated & synced to cloud' : '✓ Saved on this device — cloud sync will retry automatically', syncStatus !== 'synced');
@@ -9383,6 +9480,7 @@ async function saveEditProduct(sl){
     state.editingProductSL = null; state.editProductForm = null;
     state.selectedBrand = null;
     updateHeaderSub(); render();
+    try{ addAuditLog('Product Edited', f.description.trim().slice(0,50) + ' (' + normBarcode + ')' + (isNaN(parseFloat(f.stockQty)) ? '' : ', stock ' + f.stockQty)); }catch(e){}
     await saveCustomProducts();
     await saveStockOverrides();
     showToast(syncStatus === 'synced' ? '✓ Product updated & synced to cloud' : '✓ Saved on this device — cloud sync will retry automatically', syncStatus !== 'synced');
@@ -9542,10 +9640,11 @@ async function clearLog(){
 function setOperatorNameInput(v){ state.operatorName = v; }
 async function commitOperatorName(){ if(state.user && state.user.username === "Asif") state.operatorName = "Asif"; await saveOperatorName(); showToast("✓ Operator name saved"); }
 
+function auditKey(x){ return x && (x.id || ((x.action||'') + '|' + (x.details||x.detail||'') + '|' + (x.ts||'') + '|' + (x.user||''))); }
 function addAuditLog(action, details){
-  const entry = { ts: new Date().toISOString(), user: state.user?state.user.username:'Guest', action, details, deviceId: state.deviceId, deviceName: state.deviceName||'' };
+  const entry = { id: 'au_' + Date.now().toString(36) + Math.random().toString(36).slice(2,8), ts: new Date().toISOString(), user: state.user?state.user.username:'Guest', action, details, deviceId: state.deviceId, deviceName: state.deviceName||'' };
   state.auditLog.unshift(entry);
-  if(state.auditLog.length > 200) state.auditLog = state.auditLog.slice(0, 200);
+  if(state.auditLog.length > 1000) state.auditLog = state.auditLog.slice(0, 1000);
   try{ localStorage.setItem('audit-log-cache', JSON.stringify(state.auditLog)); }catch(e){}
   pushToCloud().catch(()=>{});
 }
@@ -9761,6 +9860,10 @@ function login(username, password, remember){
     render();
   } else {
     showToast("Invalid credentials", true);
+    try{
+      const nowTs = Date.now();
+      if(nowTs - (state._lastFailedLoginLog || 0) > 20000){ state._lastFailedLoginLog = nowTs; addAuditLog('Login Failed', 'Wrong username or password for "' + String(username || '').trim().slice(0, 40) + '"'); }
+    }catch(e){}
   }
 }
 function cancelHardResetPasswordPrompt(){
@@ -10204,6 +10307,7 @@ async function handleRestoreFile(fileInput){
       return;
     }
     stockOverrides = data.stockOverrides || {};
+    try{ addAuditLog('Backup Restored', 'Restored ' + file.name); }catch(e){}
     scanLogTombstones = normalizeScanLogTombstones(data.scanLogTombstones || {});
     scanLog = (data.scanLog || []).filter(function(item){ return item && !scanLogTombstones[String(item.id || '')]; });
     try{ localStorage.setItem('scan-log-tombstones-cache', JSON.stringify(scanLogTombstones)); }catch(e){}
@@ -10501,7 +10605,7 @@ async function handleLocalImportExcel(fileInput){
         // descriptive fields from the imported workbook (notably Sale Date).
         updateImportedProductFields(barcode, r, existing[0]);
         if(qty !== null){
-          const oldQtyForMovement = effectiveQty(existing[0]);
+          const oldQtyForMovement = qtyForBarcode(barcode, existing[0], cleanBC(barcode) === cleanBC(existing[0].Barcode));
           recordStockMovement(barcode, oldQtyForMovement, qty, r, priorDayClosingTs);
           repairImportedSaleMovement(barcode, existing[0], qty, r);
           setOverrideQtyClean(barcode, qty);
@@ -10595,6 +10699,7 @@ async function handleLocalImportExcel(fileInput){
     const cloudSyncCompleted = await saveBrandsState('brands-excel-import');
     rebuildIndex();
     updateHeaderSub();
+    try{ addAuditLog('Excel Import', file.name + ': ' + rows.length + ' rows, ' + updated + ' stock updates, ' + added + ' new products' + (merged > 0 ? ', ' + merged + ' merged' : '') + ', ' + priceCount + ' prices' + (cloudSyncCompleted ? '' : ' (cloud upload pending)')); }catch(e){}
     let msg = `✓ Import done — ${updated} stock updates, ${added} new products`;
     if(merged > 0) msg += `, ${merged} barcodes merged into existing products`;
     if(priceCount > 0) msg += `, ${priceCount} prices updated`;
@@ -12339,7 +12444,7 @@ function openAuditLogWindow(){
 function toggleAuditLogView(){ openAuditLogWindow(); }
 async function clearAuditLog(){
   if(!(await appConfirm('Clear all audit log entries? This will sync to cloud.', 'Clear Audit Log'))) return;
-  (state.auditLog || []).forEach(l => deletedKeys.auditLog.add(l.id || (l.action+'|'+l.detail+'|'+l.ts)));
+  (state.auditLog || []).forEach(l => deletedKeys.auditLog.add(auditKey(l)));
   state.auditLog = [];
   try{ localStorage.setItem('audit-log-cache', '[]'); }catch(e){}
   await pushToCloud(true, true);
@@ -13190,6 +13295,12 @@ function renderLog(){
   const selectedParty = state.pricePartyFilter || '';
   const myPriceNotifs = selectedParty ? allVisiblePriceNotifs.filter(function(notification){ return normalizedPartyCode(notification.party || notification.partyName) === normalizedPartyCode(selectedParty); }) : allVisiblePriceNotifs;
   if(allVisiblePriceNotifs.length) html += renderPartyPriceHistory(myPriceNotifs, partyOptions, selectedParty);
+  if(isStaffOrAdmin()){
+    html += '<div class="divider-label">Reports</div><div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;gap:6px;">';
+    html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'supplier\')">🏭 Supplier sales</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'dayday\')">📅 Day by day</button>';
+    html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'movers\')">🔥🐌 Fast / slow</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'brandx\')">🏷 Brand Excel</button>';
+    html += '</div>';
+  }
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
@@ -13787,6 +13898,12 @@ function showStartupRecovery(error){
     t += tile('🧬','Duplicate finder','Same item name under different barcodes','dups');
     t += tile('🎨','Display','Theme, large text','display');
     t += tile('💾','Backup export','Products, prices, movements, scans in one Excel','backup');
+    t += '<div class="divider-label" style="margin:12px 0 8px;">Reports</div>';
+    t += tile('🏭','Supplier monthly sales','Month 1–30/31, comparison with last month, graph','supplier');
+    t += tile('📅','Day by day sales','Every day of a month, tap a day to see items','dayday');
+    t += tile('🔥','Fast / slow moving','What sells and what is stuck','movers');
+    t += tile('🏷','Brand-wise Excel','Export one brand or all brands and share','brandx');
+    t += tile('☁','Live cloud search','Search the database directly, compare with this phone','cloud');
     if(isAdm()){ t += '<div class="divider-label" style="margin:12px 0 8px;">Admin only</div>'; t += tile('📊','Sales report','Party-wise sales, top and slow-moving items','sales'); t += tile('🩺','Cloud sync check','Why an import is not in the cloud, upload or discard','sync'); t += tile('🔐','Login approval','Staff/promoter logins need your approval','approval'); }
     return t + '</div>';
   }
@@ -13913,7 +14030,7 @@ function showStartupRecovery(error){
     t += '<div style="display:flex;gap:8px;"><select style="'+inp+'" onchange="FHLTools.set(\'auUser\',this.value)"><option value="">All users</option>'+Object.keys(users).sort().map(function(u){ return '<option'+(ctx.auUser===u?' selected':'')+'>'+H(u)+'</option>'; }).join('')+'</select><select style="'+inp+'" onchange="FHLTools.set(\'auDays\',this.value)">'+[['1','Today'],['7','7 days'],['30','30 days'],['all','All']].map(function(o){ return '<option value="'+o[0]+'"'+((ctx.auDays||'7')===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>';
     t += '<input style="'+inp+'" placeholder="Search action / details" value="'+H(ctx.auQ||'')+'" oninput="FHLTools.set(\'auQ\',this.value,true)">';
     var list = auditFiltered();
-    t += '<div style="'+muted+'margin-bottom:8px;">'+list.length+' entr'+(list.length===1?'y':'ies')+' (the app keeps the latest 200)</div>' + btn('⬇ Export to Excel','FHLTools.exportAudit()','btn-ghost');
+    t += '<div style="'+muted+'margin-bottom:8px;">'+list.length+' entr'+(list.length===1?'y':'ies')+' (the app keeps the latest 1000)</div>' + btn('⬇ Export to Excel','FHLTools.exportAudit()','btn-ghost');
     list.slice(0,120).forEach(function(l){ t += '<div style="'+card+'"><div style="display:flex;justify-content:space-between;gap:8px;"><b style="font-size:13px;">'+H(l.action)+'</b><span style="'+muted+'">'+H(dstr(l.ts))+'</span></div><div style="font-size:13px;">'+H(l.details||'')+'</div><div style="'+muted+'">'+H(l.user)+' · '+H(l.deviceName||l.deviceId||'')+'</div></div>'; });
     return t + '</div>';
   }
@@ -13955,6 +14072,7 @@ function showStartupRecovery(error){
     return t + '</div>';
   }
   function saveXlsx(wb, name){
+    try{ addAuditLog('Excel Exported', name); }catch(e){}
     if(window.AndroidNative && typeof window.AndroidNative.shareFile === 'function'){ window.AndroidNative.shareFile(XLSX.write(wb,{bookType:'xlsx',type:'base64'}), name); showToast('✓ File ready — choose where to save'); }
     else { XLSX.writeFile(wb, name); showToast('✓ Downloaded'); }
   }
@@ -14034,11 +14152,212 @@ function showStartupRecovery(error){
     if(ctx.cloudVersions){ t += '<div style="'+muted+'margin:8px 0 4px;">Cloud versions (newest first)</div>' + ctx.cloudVersions.map(function(v){ return kv((v.active?'● ':'')+H(v.id.replace('brands_','').slice(-14)), v.status + ' · ' + (v.missing ? v.missing + ' chunk(s) MISSING' : 'all chunks ok')); }).join(''); }
     if(err) t += kv('Last error', err.detail + ' · ' + err.stage + ' · ' + dstr(err.at));
     t += '</div>';
-    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') + btn('0️⃣ Zero stock missing from Excel','FHLTools.zeroMissingStock()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
+    t += btn('☁ Check cloud version','FHLTools.checkCloud()','btn-ghost') + btn('🔍 Inspect cloud snapshots','FHLTools.inspectCloud()','btn-ghost') + btn('🛠 Replace cloud with THIS phone\'s data','FHLTools.repairCloud()','btn-ghost') + btn('⬆ Upload waiting changes now','FHLTools.uploadNow()') + (isAdm() ? btn('🧹 Clean duplicate stock entries','FHLTools.cleanDuplicateOverrides()','btn-ghost') + btn('0️⃣ Zero stock missing from Excel','FHLTools.zeroMissingStock()','btn-ghost') + btn('🔗 Merge same item (ART CODE + name)','FHLTools.mergeSameItems()','btn-ghost') : '') + ((pend || movementPend) ? btn('🗑 Discard waiting changes and load cloud data','FHLTools.discardPending()','btn-ghost') : '');
     t += '<div style="'+muted+'margin-top:8px;">"Discard" throws away what this phone could not upload (for example a failed import) and shows what is in the cloud. Import the file again afterwards.</div>';
     return t + '</div>';
   }
-  var views = { pricepush:pricepushView, sync:syncView, approval:approvalView, users:usersView, audit:auditView, devices:devicesView, sales:salesView, home:home, low:lowView, price:priceView, summary:summaryView, share:shareView, scans:scansView, dups:dupsView, display:displayView, backup:backupView };
+  /* ---- Reports (staff + admin): supplier monthly, day by day, fast/slow movers, brand export ---- */
+  function rowIdx(){ var m = {}; rows().forEach(function(r){ m[bc(r.Barcode)] = r; (r._extraBarcodes||[]).forEach(function(b){ m[bc(b)] = r; }); }); return m; }
+  function p2(n){ return ('0'+n).slice(-2); }
+  function ymdOf(ts){ var d = new Date(Number(ts)); return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()); }
+  function monthNow(){ return ymdOf(Date.now()).slice(0,7); }
+  function monthShift(ym, k){ var a = ym.split('-'), d = new Date(Number(a[0]), Number(a[1])-1+k, 1); return d.getFullYear()+'-'+p2(d.getMonth()+1); }
+  function monthDays(ym){ var a = ym.split('-'); return new Date(Number(a[0]), Number(a[1]), 0).getDate(); }
+  function monthLabel(ym){ var a = ym.split('-'); return new Date(Number(a[0]), Number(a[1])-1, 1).toLocaleDateString('en-GB',{month:'short',year:'numeric'}); }
+  function monthRange(ym){ var a = ym.split('-'); return [new Date(Number(a[0]), Number(a[1])-1, 1).getTime(), new Date(Number(a[0]), Number(a[1]), 1).getTime()]; }
+  function salesIn(from, to){
+    var idx = rowIdx(), out = [];
+    (state.stockMovements||[]).forEach(function(m){
+      if(!m || m.type !== 'sale') return;
+      var t = Number(m.ts)||0; if(t < from || t >= to) return;
+      var r = idx[bc(m.barcode)], u = Math.abs(Number(m.delta)||0), pr = r ? (Number(priceOf(r))||0) : 0;
+      out.push({ts:t, day:new Date(t).getDate(), ymd:ymdOf(t), units:u, value:u*pr, row:r, party:r ? (party(r)||'—') : '—', brand:r ? String(r.Brand||'—') : '—', bc:bc(m.barcode)});
+    });
+    return out;
+  }
+  function sumBy(list, keyFn){ var o = {}; list.forEach(function(s){ var k = keyFn(s), x = o[k] = o[k] || {units:0, value:0, items:{}}; x.units += s.units; x.value += s.value; x.items[s.bc] = 1; }); return o; }
+  function pct(a, b){ if(!b) return a ? 'new' : '–'; var v = Math.round((a-b)/b*100); return (v>0?'+':'')+v+'%'; }
+  function pctColor(a, b){ return a>=b ? '#35d07f' : '#ff5a5f'; }
+  function money(n){ return fmt(Math.round(Number(n)*100)/100); }
+  function dayChart(cur, prev, days){
+    var W = 340, H2 = 120, pad = 18, mx = 1, i;
+    for(i=1;i<=days;i++){ mx = Math.max(mx, cur[i]||0, prev[i]||0); }
+    var bw = (W-2*pad)/days, out = '<svg viewBox="0 0 '+W+' '+(H2+22)+'" style="width:100%;height:auto;background:var(--panel,#1B1F2C);border:1px solid var(--border,#262B3B);border-radius:12px;padding:6px 0;">';
+    for(i=1;i<=days;i++){
+      var x = pad + (i-1)*bw, h1 = Math.round((cur[i]||0)/mx*H2), h0 = Math.round((prev[i]||0)/mx*H2);
+      out += '<rect x="'+(x+0.5)+'" y="'+(H2-h0+4)+'" width="'+Math.max(1,bw/2-1)+'" height="'+h0+'" fill="#7c86a6" opacity="0.55"/>';
+      out += '<rect x="'+(x+bw/2)+'" y="'+(H2-h1+4)+'" width="'+Math.max(1,bw/2-1)+'" height="'+h1+'" fill="#6c7cff"/>';
+      if(i===1 || i%5===0) out += '<text x="'+(x+bw/2)+'" y="'+(H2+16)+'" font-size="8" text-anchor="middle" fill="#9aa3b8">'+i+'</text>';
+    }
+    return out + '</svg><div style="'+muted+'margin:4px 0 8px;"><span style="color:#6c7cff;">■</span> this month &nbsp; <span style="color:#7c86a6;">■</span> previous month (units per day, max '+fmt(mx)+')</div>';
+  }
+  function dayArr(list, days){ var a = [], i; for(i=0;i<=days;i++) a[i] = 0; list.forEach(function(s){ a[s.day] += s.units; }); return a; }
+  function supplierData(){
+    var ym = ctx.rm || monthNow(), pv = monthShift(ym, -1), sel = ctx.rp || '', r1 = monthRange(ym), r0 = monthRange(pv);
+    var cur = salesIn(r1[0], r1[1]), old = salesIn(r0[0], r0[1]);
+    if(sel){ cur = cur.filter(function(s){ return s.party === sel; }); old = old.filter(function(s){ return s.party === sel; }); }
+    return {ym:ym, pv:pv, sel:sel, cur:cur, old:old};
+  }
+  function supplierView(){
+    var d = supplierData(), t = top('🏭 Supplier monthly sales');
+    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Month</div><input type="month" style="'+inp+'" value="'+d.ym+'" onchange="FHLTools.set(\'rm\',this.value||\'\')"></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'rp\',this.value)">'+partyOptions(d.sel)+'</select></div></div>';
+    t += '<div style="'+muted+'margin-bottom:8px;">'+monthLabel(d.ym)+' compared with '+monthLabel(d.pv)+'. Sales come from recorded stock movements; value uses the current price.</div>';
+    var cu = d.cur.reduce(function(a,s){return a+s.units;},0), ou = d.old.reduce(function(a,s){return a+s.units;},0), cv = d.cur.reduce(function(a,s){return a+s.value;},0), ov = d.old.reduce(function(a,s){return a+s.value;},0);
+    t += '<div style="'+card+'display:flex;justify-content:space-between;"><div><div style="'+muted+'">Units</div><b style="font-size:18px;">'+fmt(cu)+'</b> <span style="color:'+pctColor(cu,ou)+';font-size:12px;">'+pct(cu,ou)+'</span><div style="'+muted+'">was '+fmt(ou)+'</div></div><div style="text-align:right;"><div style="'+muted+'">Value</div><b style="font-size:18px;">'+money(cv)+'</b> <span style="color:'+pctColor(cv,ov)+';font-size:12px;">'+pct(cv,ov)+'</span><div style="'+muted+'">was '+money(ov)+'</div></div></div>';
+    var days = monthDays(d.ym), pdays = monthDays(d.pv), pa = dayArr(d.old, pdays);
+    t += dayChart(dayArr(d.cur, days), pa, Math.max(days, pdays));
+    if(!d.sel){
+      var a = sumBy(d.cur, function(s){return s.party;}), b = sumBy(d.old, function(s){return s.party;}), keys = Object.keys(a).concat(Object.keys(b).filter(function(k){return !a[k];}));
+      keys.sort(function(x,y){ return ((a[y]||{units:0}).units) - ((a[x]||{units:0}).units); });
+      t += '<div class="divider-label">By supplier (tap to open)</div>';
+      if(!keys.length) t += '<div style="'+muted+'">No sales recorded in these months.</div>';
+      keys.slice(0,40).forEach(function(k){ var x = a[k]||{units:0,value:0,items:{}}, y = b[k]||{units:0,value:0}; t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.set(\'rp\',\''+H(k).replace(/\'/g,'')+'\')"><div style="display:flex;justify-content:space-between;"><b>'+H(k)+'</b><span>'+fmt(x.units)+' <span style="color:'+pctColor(x.units,y.units)+';font-size:12px;">'+pct(x.units,y.units)+'</span></span></div><div style="'+muted+'">'+Object.keys(x.items).length+' item(s) · value '+money(x.value)+' · last month '+fmt(y.units)+' units</div></div>'; });
+    } else {
+      var it = sumBy(d.cur, function(s){return s.bc;}), ks = Object.keys(it).sort(function(x,y){return it[y].units-it[x].units;}), idx = rowIdx();
+      t += '<div class="divider-label">Items sold</div>';
+      ks.slice(0,30).forEach(function(k){ var r = idx[k]; if(r) t += rowItem(r, '<div style="margin-top:4px;font-weight:700;">Sold '+fmt(it[k].units)+' · Stock '+fmt(qtyOf(r))+'</div>'); });
+    }
+    t += btn('⬇ Export to Excel (share)', 'FHLTools.exportSupplier()');
+    t += btn('💬 Share summary', 'FHLTools.shareText(FHLTools._supText())', 'btn-ghost');
+    return t + '</div>';
+  }
+  function supText(){
+    var d = supplierData(), cu = d.cur.reduce(function(a,s){return a+s.units;},0), ou = d.old.reduce(function(a,s){return a+s.units;},0), cv = d.cur.reduce(function(a,s){return a+s.value;},0), ov = d.old.reduce(function(a,s){return a+s.value;},0);
+    var l = ['FHL ELECTRONICS — '+(d.sel||'All suppliers')+' sales', monthLabel(d.ym)+' vs '+monthLabel(d.pv), 'Units: '+fmt(cu)+' ('+pct(cu,ou)+', was '+fmt(ou)+')', 'Value: '+money(cv)+' ('+pct(cv,ov)+', was '+money(ov)+')'];
+    if(!d.sel){ var a = sumBy(d.cur, function(s){return s.party;}); Object.keys(a).sort(function(x,y){return a[y].units-a[x].units;}).slice(0,15).forEach(function(k){ l.push(k+': '+fmt(a[k].units)+' units · '+money(a[k].value)); }); }
+    return l.join('\n');
+  }
+  function exportSupplier(){
+    try{
+      var d = supplierData(), wb = XLSX.utils.book_new(), days = Math.max(monthDays(d.ym), monthDays(d.pv));
+      var a = sumBy(d.cur, function(s){return s.party;}), b = sumBy(d.old, function(s){return s.party;}), ks = Object.keys(a).concat(Object.keys(b).filter(function(k){return !a[k];}));
+      var s1 = [['Supplier', monthLabel(d.ym)+' units', monthLabel(d.ym)+' value', monthLabel(d.pv)+' units', monthLabel(d.pv)+' value', 'Change %']];
+      ks.forEach(function(k){ var x = a[k]||{units:0,value:0}, y = b[k]||{units:0,value:0}; s1.push([k, x.units, Math.round(x.value*100)/100, y.units, Math.round(y.value*100)/100, pct(x.units,y.units)]); });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s1), 'By supplier');
+      var ca = dayArr(d.cur, days), pa = dayArr(d.old, days), cvv = [], pvv = [], i;
+      d.cur.forEach(function(s){ cvv[s.day] = (cvv[s.day]||0)+s.value; }); d.old.forEach(function(s){ pvv[s.day] = (pvv[s.day]||0)+s.value; });
+      var s2 = [['Day', monthLabel(d.ym)+' units', monthLabel(d.ym)+' value', monthLabel(d.pv)+' units', monthLabel(d.pv)+' value']];
+      for(i=1;i<=days;i++) s2.push([i, ca[i]||0, Math.round((cvv[i]||0)*100)/100, pa[i]||0, Math.round((pvv[i]||0)*100)/100]);
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s2), 'Day by day');
+      var it = sumBy(d.cur, function(s){return s.bc;}), idx = rowIdx(), s3 = [['Barcode','Description','Supplier','Brand','Units sold','Value','Stock now']];
+      Object.keys(it).sort(function(x,y){return it[y].units-it[x].units;}).forEach(function(k){ var r = idx[k]||{}; s3.push([k, r.Description||'', party(r), r.Brand||'', it[k].units, Math.round(it[k].value*100)/100, r.Barcode?qtyOf(r):'']); });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s3), 'Items sold');
+      saveXlsx(wb, 'FHL_Supplier_Sales_'+(d.sel||'ALL')+'_'+d.ym+'.xlsx');
+    }catch(e){ showToast('Export failed: '+e.message, true); }
+  }
+  function ddData(){
+    var ym = ctx.dm || monthNow(), r1 = monthRange(ym), list = salesIn(r1[0], r1[1]);
+    if(ctx.dp) list = list.filter(function(s){ return s.party === ctx.dp; });
+    var days = monthDays(ym), byDay = [], i;
+    for(i=0;i<=days;i++) byDay[i] = {units:0, value:0, items:{}, parties:{}};
+    list.forEach(function(s){ var x = byDay[s.day]; x.units += s.units; x.value += s.value; x.items[s.bc] = 1; x.parties[s.party] = (x.parties[s.party]||0) + s.units; });
+    return {ym:ym, days:days, byDay:byDay, list:list};
+  }
+  function dayView(){
+    var d = ddData(), t = top('📅 Day by day sales');
+    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Month</div><input type="month" style="'+inp+'" value="'+d.ym+'" onchange="FHLTools.set(\'dm\',this.value||\'\')"></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'dp\',this.value)">'+partyOptions(ctx.dp||'')+'</select></div></div>';
+    var tu = d.list.reduce(function(a,s){return a+s.units;},0), tv = d.list.reduce(function(a,s){return a+s.value;},0);
+    t += '<div style="'+card+'display:flex;justify-content:space-between;"><span>'+monthLabel(d.ym)+' total</span><b>'+fmt(tu)+' units · '+money(tv)+'</b></div>';
+    var i;
+    for(i=d.days;i>=1;i--){
+      var x = d.byDay[i]; if(!x.units && !ctx.showAllDays) continue;
+      var open = ctx.dd === i;
+      t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.set(\'dd\','+(open?0:i)+')"><div style="display:flex;justify-content:space-between;"><b>'+p2(i)+'/'+d.ym.slice(5)+'/'+d.ym.slice(0,4)+'</b><span>'+fmt(x.units)+' units · '+money(x.value)+'</span></div><div style="'+muted+'">'+Object.keys(x.items).length+' item(s) · '+Object.keys(x.parties).length+' supplier(s)</div>';
+      if(open){
+        var it = sumBy(d.list.filter(function(s){return s.day===i;}), function(s){return s.bc;}), idx = rowIdx();
+        Object.keys(it).sort(function(a,b){return it[b].units-it[a].units;}).slice(0,60).forEach(function(k){ var r = idx[k]||{}; t += '<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:3px 0;border-top:1px solid var(--border,#262B3B);"><span>'+H((r.Description||k).slice(0,46))+'<span style="'+muted+'"> · '+H(party(r))+'</span></span><b>'+fmt(it[k].units)+'</b></div>'; });
+      }
+      t += '</div>';
+    }
+    if(!tu) t += '<div style="'+muted+'">No sales recorded in this month.</div>';
+    t += btn('⬇ Export to Excel (share)', 'FHLTools.exportDay()');
+    return t + '</div>';
+  }
+  function exportDay(){
+    try{
+      var d = ddData(), wb = XLSX.utils.book_new(), s1 = [['Date','Units','Value','Items','Suppliers']], i;
+      for(i=1;i<=d.days;i++){ var x = d.byDay[i]; s1.push([p2(i)+'/'+d.ym.slice(5)+'/'+d.ym.slice(0,4), x.units, Math.round(x.value*100)/100, Object.keys(x.items).length, Object.keys(x.parties).length]); }
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s1), 'Day by day');
+      var idx = rowIdx(), s2 = [['Date','Barcode','Description','Supplier','Brand','Units','Value']];
+      d.list.slice().sort(function(a,b){return a.ts-b.ts;}).forEach(function(s){ var r = s.row||{}; s2.push([s.ymd, s.bc, r.Description||'', s.party, s.brand, s.units, Math.round(s.value*100)/100]); });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s2), 'All sales');
+      saveXlsx(wb, 'FHL_Day_by_Day_'+(ctx.dp||'ALL')+'_'+d.ym+'.xlsx');
+    }catch(e){ showToast('Export failed: '+e.message, true); }
+  }
+  function moverData(){
+    var days = Number(ctx.mdays||30), sel = ctx.mp||'', since = Date.now()-days*86400000, list = salesIn(since, Date.now()+1);
+    if(sel) list = list.filter(function(s){ return s.party === sel; });
+    var it = sumBy(list, function(s){return s.bc;}), idx = rowIdx(), fast = [], sold = {};
+    Object.keys(it).forEach(function(k){ var r = idx[k]; if(!r) return; sold[bc(r.Barcode)] = 1; var q = qtyOf(r), per = it[k].units/days; fast.push({row:r, units:it[k].units, stock:q, cover: per>0 ? Math.round(q/per) : 0}); });
+    fast.sort(function(a,b){return b.units-a.units;});
+    var slow = rows().filter(function(r){ return (!sel || party(r)===sel) && qtyOf(r) > 0 && !sold[bc(r.Barcode)] && !(r._extraBarcodes||[]).some(function(b){return sold[bc(b)];}); }).sort(function(a,b){ return qtyOf(b)*(Number(priceOf(b))||0) - qtyOf(a)*(Number(priceOf(a))||0); });
+    return {days:days, sel:sel, fast:fast, slow:slow};
+  }
+  function moversView(){
+    var d = moverData(), t = top('🔥 Fast / 🐌 Slow moving');
+    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Period</div><select style="'+inp+'" onchange="FHLTools.set(\'mdays\',this.value)">'+[['7','Last 7 days'],['30','Last 30 days'],['60','Last 60 days'],['90','Last 90 days']].map(function(o){ return '<option value="'+o[0]+'"'+(String(d.days)===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'mp\',this.value)">'+partyOptions(d.sel)+'</select></div></div>';
+    t += '<div class="divider-label">🔥 Fast moving (most units sold)</div>';
+    if(!d.fast.length) t += '<div style="'+muted+'">No sales recorded in this period.</div>';
+    d.fast.slice(0,25).forEach(function(x){ t += rowItem(x.row, '<div style="margin-top:4px;font-weight:700;">Sold '+fmt(x.units)+' · Stock '+fmt(x.stock)+(x.cover?' · ~'+x.cover+' days of stock':'')+'</div>'); });
+    t += '<div class="divider-label">🐌 Slow moving (in stock, no sale in '+d.days+' days)</div><div style="'+muted+'margin-bottom:6px;">'+d.slow.length+' item(s), highest stock value first</div>';
+    d.slow.slice(0,30).forEach(function(r){ t += rowItem(r, '<div style="margin-top:4px;font-weight:700;">Stock '+fmt(qtyOf(r))+' · Price '+H(fmt(priceOf(r)))+(r['Age Days']?' · Age '+H(r['Age Days'])+' d':'')+'</div>'); });
+    t += btn('⬇ Export to Excel (share)', 'FHLTools.exportMovers()');
+    return t + '</div>';
+  }
+  function exportMovers(){
+    try{
+      var d = moverData(), wb = XLSX.utils.book_new();
+      var f = [['Barcode','Description','Supplier','Brand','Units sold','Stock','Days of stock']]; d.fast.forEach(function(x){ var r = x.row; f.push([r.Barcode||'', r.Description||'', party(r), r.Brand||'', x.units, x.stock, x.cover]); });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(f), 'Fast moving');
+      var s = [['Barcode','Description','Supplier','Brand','Stock','Price','Stock value','Age days']]; d.slow.forEach(function(r){ s.push([r.Barcode||'', r.Description||'', party(r), r.Brand||'', qtyOf(r), priceOf(r), Math.round(qtyOf(r)*(Number(priceOf(r))||0)*100)/100, r['Age Days']||'']); });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s), 'Slow moving');
+      saveXlsx(wb, 'FHL_Movers_'+d.days+'d_'+(d.sel||'ALL')+'.xlsx');
+    }catch(e){ showToast('Export failed: '+e.message, true); }
+  }
+  function brandList(){ var m = {}; rows().forEach(function(r){ var b = String(r.Brand||'—').trim() || '—'; m[b] = (m[b]||0) + 1; }); return Object.keys(m).sort().map(function(b){ return {name:b, n:m[b]}; }); }
+  function brandRows(b){ return rows().filter(function(r){ return !b || (String(r.Brand||'—').trim()||'—') === b; }).filter(function(r){ return !ctx.bInStock || qtyOf(r) > 0; }); }
+  function brandView(){
+    var sel = ctx.bb||'', t = top('🏷 Brand-wise Excel export');
+    t += '<div style="'+muted+'">Brand</div><select style="'+inp+'" onchange="FHLTools.set(\'bb\',this.value)"><option value="">All brands (one sheet per brand)</option>'+brandList().map(function(b){ return '<option value="'+H(b.name)+'"'+(sel===b.name?' selected':'')+'>'+H(b.name)+' ('+b.n+')</option>'; }).join('')+'</select>';
+    t += '<label style="display:flex;gap:8px;align-items:center;margin:0 0 8px;font-size:14px;"><input type="checkbox" '+(ctx.bInStock?'checked':'')+' onchange="FHLTools.set(\'bInStock\',this.checked)"> Only items in stock</label>';
+    var list = brandRows(sel), tq = list.reduce(function(a,r){return a+qtyOf(r);},0);
+    t += '<div style="'+card+'display:flex;justify-content:space-between;"><span>'+list.length+' item(s)</span><b>Stock '+fmt(tq)+'</b></div>';
+    t += btn('⬇ Export Excel and share', 'FHLTools.exportBrand()');
+    return t + '</div>';
+  }
+  function brandSheet(list){
+    var a = [['ART CODE','Barcode','Other barcodes','Description','Brand','Supplier','Supplier name','Stock','Price','WAC','Stock value','GRN date','Sale date','Age days']];
+    list.sort(function(x,y){ return String(x.Description||'').localeCompare(String(y.Description||'')); }).forEach(function(r){ var q = qtyOf(r), pr = priceOf(r); a.push([r.Product||'', r.Barcode||'', (r._extraBarcodes||[]).join(' / '), r.Description||'', r.Brand||'', party(r), r['Party Name']||'', q, pr, r.WAC||'', Math.round(q*(Number(r.WAC)||0)*1000)/1000, r['GRN Date']||'', r['Sale Date']||'', r['Age Days']||'']); });
+    return XLSX.utils.aoa_to_sheet(a);
+  }
+  function exportBrand(){
+    try{
+      var sel = ctx.bb||'', wb = XLSX.utils.book_new();
+      if(sel){ XLSX.utils.book_append_sheet(wb, brandSheet(brandRows(sel)), sel.replace(/&amp;/g,'&').replace(/[\\\/\?\*\[\]:]/g,' ').slice(0,31)||'Brand'); }
+      else { brandList().forEach(function(b){ var l = brandRows(b.name); if(l.length) XLSX.utils.book_append_sheet(wb, brandSheet(l), b.name.replace(/&amp;/g,'&').replace(/[\\\/\?\*\[\]:]/g,' ').slice(0,31)||'Brand'); }); }
+      if(!wb.SheetNames.length){ showToast('Nothing to export', true); return; }
+      saveXlsx(wb, 'FHL_Brand_'+(sel||'ALL').replace(/[^A-Za-z0-9]+/g,'_')+'_'+stamp()+'.xlsx');
+    }catch(e){ showToast('Export failed: '+e.message, true); }
+  }
+  function cloudSearchView(){
+    var t = top('☁ Live cloud search');
+    t += '<div style="'+muted+'margin-bottom:6px;">Searches the database directly (live stock and price). Compare with what this phone shows.</div>';
+    t += '<div style="display:flex;gap:8px;"><input id="fhlCloudQ" style="'+inp+'flex:1;" placeholder="Name, ART CODE, brand or barcode" value="'+H(ctx.cq||'')+'" onkeydown="if(event.key===\'Enter\')FHLTools.cloudSearch()"><button class="btn" onclick="FHLTools.cloudSearch()">Search</button></div>';
+    if(ctx.cbusy) t += '<div style="'+muted+'margin-top:10px;">Searching…</div>';
+    else if(ctx.cerr) t += '<div style="color:#ff5a5f;margin-top:10px;">'+H(ctx.cerr)+'</div>';
+    else if(ctx.cres){
+      if(!ctx.cres.length) t += '<div style="'+muted+'margin-top:10px;">No match in the cloud.</div>';
+      var idx = rowIdx();
+      ctx.cres.forEach(function(x){
+        var local = idx[bc(x.Barcode)], lq = local ? qtyOf(local) : null, diff = local && Number(lq) !== Number(x.qty);
+        t += '<div style="'+card+'"><b>'+H(x.Description||'')+'</b><div style="'+muted+'">'+H(x.Barcode||'')+((x.extras||[]).length?' / '+H(x.extras.join(' / ')):'')+' · ART '+H(x.Product||'')+' · '+H(x.Brand||'')+' · '+H(x.Party||'')+'</div>';
+        t += '<div style="margin-top:6px;font-weight:700;">Cloud stock '+fmt(x.qty)+' · Price '+H(x.price==null?'–':x.price)+'</div>';
+        t += '<div style="'+muted+(diff?'color:#ff9f43;':'')+'">'+(local ? 'This phone: stock '+fmt(lq)+(diff?' — differs, refresh the app':' ✓ same') : 'Not on this phone')+'</div></div>';
+      });
+    }
+    return t + '</div>';
+  }
+  var views = { cloud:cloudSearchView, supplier:supplierView, dayday:dayView, movers:moversView, brandx:brandView, pricepush:pricepushView, sync:syncView, approval:approvalView, users:usersView, audit:auditView, devices:devicesView, sales:salesView, home:home, low:lowView, price:priceView, summary:summaryView, share:shareView, scans:scansView, dups:dupsView, display:displayView, backup:backupView };
   function render(){ var o = el(), sc = o.scrollTop; try{ o.innerHTML = (views[view]||home)(); }catch(e){ o.innerHTML = top('Tools') + '<div>Could not open: '+H(e.message)+'</div></div>'; } o.scrollTop = sc; }
   function shareText(text){
     if(navigator.share){ navigator.share({text:text}).catch(function(){}); return; }
@@ -14066,6 +14385,7 @@ function showStartupRecovery(error){
       var sl = [['Date','Barcode','Description','Party','Scanned qty','Device']];
       (scanLog||[]).forEach(function(l){ sl.push([dstr(l.ts), l.barcode||'', l.desc||'', l.partyName||l.party||'', l.scannedQty, l.deviceName||l.deviceId||'']); });
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sl), 'Scan log');
+      try{ addAuditLog('Excel Exported', 'FHL backup export'); }catch(e){}
       var name = 'FHL_Backup_' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.xlsx';
       if(window.AndroidNative && typeof window.AndroidNative.shareFile === 'function'){ window.AndroidNative.shareFile(XLSX.write(wb,{bookType:'xlsx',type:'base64'}), name); showToast('✓ Backup ready — choose where to save'); }
       else { XLSX.writeFile(wb, name); showToast('✓ Backup downloaded'); }
@@ -14075,6 +14395,15 @@ function showStartupRecovery(error){
     open: function(){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; view = 'home'; ctx = {}; el().style.display = 'block'; render(); },
     close: function(){ var o = document.getElementById('fhlToolsOverlay'); if(o) o.style.display = 'none'; },
     back: function(){ if(view==='home' || ctx.direct) this.close(); else { view = 'home'; render(); } },
+    openReport: function(v){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; try{ closeActionModal(); }catch(e){} view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
+    cloudSearch: function(){
+      var q = (document.getElementById('fhlCloudQ') || {}).value || ''; ctx.cq = q; ctx.cerr = ''; ctx.cres = null;
+      if(q.trim().length < 2){ ctx.cerr = 'Type at least 2 characters'; render(); return; }
+      if(!(window.FHLSupabase && window.FHLSupabase.rpc && window.FHLSupabase.active !== false)){ ctx.cerr = 'Cloud search needs the Supabase backend'; render(); return; }
+      ctx.cbusy = true; render();
+      window.FHLSupabase.rpc('brands_search', { q: q.trim(), lim: 30 }, 20000).then(function(r){ ctx.cres = r || []; }).catch(function(e){ ctx.cerr = 'Search failed: ' + (e && e.message || e); }).then(function(){ ctx.cbusy = false; render(); });
+    },
+    exportSupplier: exportSupplier, exportDay: exportDay, exportMovers: exportMovers, exportBrand: exportBrand, _supText: supText,
     openDirect: function(v){ if(!isAdm()) return; try{ closeActionModal(); }catch(e){} view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
     go: function(v){ if(/^(users|audit|devices|sales|approval|sync)$/.test(v) && !isAdm()) return; view = v; render(); el().scrollTop = 0; },
     set: function(k, v, keepFocus){ ctx[k] = v; if(keepFocus){ var o = el(), a = document.activeElement, pos = a && a.selectionStart; render(); var i = o.querySelector('input'); if(i){ i.focus(); try{ i.setSelectionRange(pos,pos); }catch(e){} } } else render(); },
@@ -14236,11 +14565,27 @@ function showStartupRecovery(error){
       var sumBefore = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
       if(!(await appConfirm(pairs.length + ' products have two stock entries (' + differ + ' with different values). The newer import value is kept, the older duplicate is removed and the total stock stops double counting. Continue?', 'Clean duplicate stock entries'))) return;
       pairs.forEach(function(p){ stockOverrides[p[1]] = stockOverrides[p[0]]; delete stockOverrides[p[0]]; });
+      try{ addAuditLog('Clean duplicates', pairs.length + ' duplicate stock entries removed'); }catch(e){}
       var sumAfter = Object.keys(stockOverrides).reduce(function(a, k){ return a + (Number(stockOverrides[k]) || 0); }, 0);
       var cloudOk = false;
       try{ cloudOk = await saveStockOverrides(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
       showToast((cloudOk ? 'Cloud updated. ' : 'Upload pending. ') + 'Cleaned ' + pairs.length + ' entries. Total ' + sumBefore + ' → ' + sumAfter + ' pcs');
       render();
+    },
+    mergeSameItems: async function(){
+      try{
+        var groups = findSameItemGroups();
+        if(!groups.length){ showToast('No items with the same ART CODE and name under different barcodes'); return; }
+        var sample = groups.slice(0, 5).map(function(g){ var p = pickMergePrimary(g); return '• ' + String(p.Description || '').slice(0, 40) + ' (' + g.length + ' barcodes)'; }).join('\n');
+        if(!(await appConfirm(groups.length + ' items have the same ART CODE and name under 2+ barcodes. Each becomes ONE item with all its barcodes and the stock of the barcodes added together.\n\n' + sample + (groups.length > 5 ? '\n…' : ''), 'Merge same item'))) return;
+        var n = mergeSameItemGroups(groups);
+        rebuildIndex();
+        var ok = false;
+        try{ ok = await saveCustomProducts(); }catch(e){ showToast('Saved locally, upload pending: ' + (e && e.message || e), true); }
+        try{ addAuditLog('Merge same item', n + ' items merged by ART CODE + name'); }catch(e){}
+        showToast((ok ? 'Cloud updated. ' : 'Upload pending. ') + n + ' items merged');
+        render();
+      }catch(e){ showToast('Merge failed: ' + (e && e.message || e), true); }
     },
     zeroMissingStock: function(){
       var inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.xlsx,.xls';

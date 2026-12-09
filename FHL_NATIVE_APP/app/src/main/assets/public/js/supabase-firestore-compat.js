@@ -63,6 +63,7 @@
       return {
         id: ref.id, ref: ref, exists: exists,
         metadata: { hasPendingWrites: false, fromCache: false },
+        _rev: exists ? (Number(row.rev) || 0) : 0,
         data: function(){ return exists ? clone(row.data) : undefined; },
         get: function(field){ return exists ? clone(row.data[field]) : undefined; }
       };
@@ -145,18 +146,37 @@
         collection: function(name){ return collRef(db, name); },
         settings: function(){}, enableNetwork: function(){ return Promise.resolve(); },
         disableNetwork: function(){ return Promise.resolve(); }, terminate: function(){ return Promise.resolve(); },
-        // Not atomic across documents: reads are live, writes are applied in order after the callback finishes.
+        // Optimistic transaction: reads remember each document's revision, the writes are committed in ONE database
+        // transaction (fs_commit) that fails with CONFLICT when any document that was read has changed; then the
+        // callback runs again (up to 5 times), like Firestore.
         runTransaction: function(fn){
-          var writes = [];
-          var tx = {
-            get: function(ref){ return ref.get(); },
-            set: function(ref, data, opts){ writes.push(function(){ return ref.set(data, opts); }); return tx; },
-            update: function(ref, data){ writes.push(function(){ return ref.update(data); }); return tx; },
-            delete: function(ref){ writes.push(function(){ return ref.delete(); }); return tx; }
-          };
-          return Promise.resolve(fn(tx)).then(function(result){
-            return writes.reduce(function(chain, w){ return chain.then(w); }, Promise.resolve()).then(function(){ return result; });
-          });
+          var attempt = 0;
+          function run(){
+            attempt++;
+            var reads = {}, writes = [];
+            var tx = {
+              get: function(ref){ return ref.get().then(function(snap){ reads[ref.path] = snap._rev || 0; return snap; }); },
+              set: function(ref, data, opts){ writes.push({ op: 'set', p: ref.path, d: data || {}, merge: !!(opts && opts.merge) }); return tx; },
+              update: function(ref, data){ writes.push({ op: 'update', p: ref.path, d: expandDotted(data) }); return tx; },
+              delete: function(ref){ writes.push({ op: 'delete', p: ref.path }); return tx; }
+            };
+            return Promise.resolve(fn(tx)).then(function(result){
+              var ops = [], covered = {};
+              writes.forEach(function(w){ if(Object.prototype.hasOwnProperty.call(reads, w.p)){ w.rev = reads[w.p]; covered[w.p] = 1; } ops.push(w); });
+              Object.keys(reads).forEach(function(path){ if(!covered[path]) ops.push({ op: 'check', p: path, rev: reads[path] }); });
+              if(!ops.length) return result;
+              return rpc('fs_commit', { ops: ops }, 120000).then(function(){
+                ops.forEach(function(o){ if(o.op !== 'check') pokePath(o.p); });
+                return result;
+              });
+            }).catch(function(e){
+              if(/CONFLICT/.test(String((e && e.message) || '')) && attempt < 5){
+                return new Promise(function(r){ setTimeout(r, 60 * attempt); }).then(run);
+              }
+              throw e;
+            });
+          }
+          return run();
         }
       };
       return db;
