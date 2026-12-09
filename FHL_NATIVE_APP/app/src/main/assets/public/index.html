@@ -9341,7 +9341,10 @@ function findSameItemGroups(){
   getAllRows().forEach(function(r){
     const code = String(r.Product || '').trim(), dk = mergeDescKey(r.Description);
     if(!code || dk.length < 6 || r.SL === 'HIDDEN-MARKER') return;
-    const key = code + '|' + dk;
+    // Same ART CODE, description, price, cost (WAC) and stock qty.
+    let pr = ''; try{ const pv = priceForRow(r); pr = (pv === undefined || pv === null) ? '' : String(Number(pv) || 0); }catch(e){}
+    const wac = String(Number(String(r.WAC || 0).replace(/,/g,'')) || 0);
+    const key = code + '|' + dk + '|' + pr + '|' + wac + '|' + (Number(effectiveQty(r)) || 0);
     if(!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   });
