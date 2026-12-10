@@ -7663,9 +7663,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.6.0';
-const UPDATE_CHECK_VERSION = '6.6.0';
-const APP_BUILD = '231';
+const APP_VERSION = '6.6.2';
+const UPDATE_CHECK_VERSION = '6.6.2';
+const APP_BUILD = '233';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8660,7 +8660,8 @@ function lookupBarcode(code){
   // scans. This is important for UPC-A 12-digit input, which is indexed as
   // EAN-13 with a leading zero. Promoters may view any product price; stock
   // quantity is assignment-scoped in the result renderer below.
-  const matches = barcodeMatchesForScan(code);
+  let matches = barcodeMatchesForScan(code);
+  if(!matches || matches.length===0){ try{ rebuildIndex(); matches = barcodeMatchesForScan(code); }catch(e){} }
   if(!matches || matches.length===0){
     state.notFoundCode = code; state.matchedRow=null; state.multiMatches=null; state.duplicateWarning=null;
     playErrorSound();
@@ -8747,9 +8748,19 @@ function updateBarcodeSuggestions(val){
 }
 
 function selectBarcodeSuggestion(barcode){
+  // Open the tapped suggestion directly (the lookup index can lag behind fresh cloud data).
+  const picked = (state.barcodeSuggestions || []).find(function(r){ return r && r.Barcode === barcode; });
   state.barcodeSuggestions = []; state.showSuggestions = false;
   const inp = document.getElementById('manualBarcodeInput');
   if(inp) inp.value = '';
+  state.manualInput = '';
+  if(picked){
+    state.matchedRow = picked; state.notFoundCode = null; state.multiMatches = null; state.duplicateWarning = null; state.scannedQty = 1;
+    try{ checkDuplicate(picked.Barcode); }catch(e){}
+    try{ playSuccessSound(); }catch(e){}
+    render();
+    return;
+  }
   lookupBarcode(barcode);
 }
 
@@ -12335,7 +12346,7 @@ function renderBrands(){
     const sd = state.brandSortDesc || {};
     const arrow = m => state.brandSort === m ? (sd[m] ? ' ↓' : ' ↑') : ' ↕';
     const sb = (m, label) => '<button class="sort-btn' + (state.brandSort === m ? ' active' : '') + '" onclick="setBrandSort(\'' + m + '\')">' + label + arrow(m) + '</button>';
-    html += '<div class="sort-row" style="flex-wrap:wrap;gap:8px;">' + sb('az','A-Z') + sb('count','Stock') + sb('party','Party');
+    html += '<div class="sort-row" style="flex-wrap:wrap;gap:8px;">' + sb('az','A-Z') + sb('count','Stock');
     html += '<button class="sort-btn' + (state.brandPartyFilter ? ' active' : '') + '" onclick="state.showPartyPick = !state.showPartyPick; render();">🏭 ' + (state.brandPartyFilter ? esc(state.brandPartyFilter) : 'Party') + ' ▾</button>';
     html += '</div>';
     if(state.showPartyPick){
@@ -13324,14 +13335,24 @@ function renderPartyResultFolder(party, items){
   const ordered = items.slice().sort((a,b)=>Number(b.entry.ts || 0) - Number(a.entry.ts || 0));
   return '<div class="card" style="padding:0;margin-bottom:8px;overflow:hidden;"><button type="button" onclick="toggleLogResultFolder(\'' + safeFolderKey + '\')" style="width:100%;padding:12px;border:0;background:transparent;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;"><span style="min-width:0;"><span style="display:block;font-size:13px;font-weight:900;">📁 ' + esc(party) + '</span><span style="display:block;margin-top:3px;font-size:11px;color:var(--muted);">' + a7Count + ' A7 · ' + a4Count + ' A4</span></span><span style="font-size:16px;color:var(--accent);">' + (isOpen ? '⌃' : '⌄') + '</span></button>' + (isOpen ? '<div style="padding:10px;border-top:1px solid var(--ui-border);display:grid;gap:8px;">' + ordered.map(item=>renderPartyResultItem(item.kind, item.entry)).join('') + '</div>' : '') + '</div>';
 }
+function logReportsBar(){
+  if(!(isStaffOrAdmin() || isPromoterUser())) return '';
+  let h = '<div style="position:sticky;top:0;z-index:20;background:var(--bg,#0B0E17);padding:8px 0 6px;margin:0 0 6px;">';
+  h += '<div class="divider-label" style="margin-top:0;">Reports' + (isPromoterUser() ? ' (your party)' : '') + '</div><div class="btn-row" style="flex-wrap:wrap;gap:6px;">';
+  h += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'supplier\')">🏭 Supplier sales</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'dayday\')">📅 Day by day</button>';
+  h += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'movers\')">🔥🐌 Fast / slow</button>';
+  if(isStaffOrAdmin()) h += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'suppx\')">📤 Supplier Excel</button>';
+  return h + '</div></div>';
+}
 function renderLog(){
   const deviceCount = new Set(scanLog.map(l=>l.deviceId||'unknown')).size;
   let html = '';
   if(isPromoterUser()){
     const promoterPriceLog = renderPriceLog();
-    return promoterPriceLog || '<div class="divider-label">Price Log</div><div class="empty">No price updates are available for your assigned party yet.</div>';
+    return logReportsBar() + (promoterPriceLog || '<div class="divider-label">Price Log</div><div class="empty">No price updates are available for your assigned party yet.</div>');
   }
 
+  html += logReportsBar();
   const partyResultGroups = {};
   const addPartyResult = function(kind, entry){
     const party = String(entry && (entry.partyName || entry.party || entry.sender) || 'Unknown').trim() || 'Unknown';
@@ -13352,12 +13373,6 @@ function renderLog(){
   const selectedParty = state.pricePartyFilter || '';
   const myPriceNotifs = selectedParty ? allVisiblePriceNotifs.filter(function(notification){ return normalizedPartyCode(notification.party || notification.partyName) === normalizedPartyCode(selectedParty); }) : allVisiblePriceNotifs;
   if(allVisiblePriceNotifs.length) html += renderPartyPriceHistory(myPriceNotifs, partyOptions, selectedParty);
-  if(isStaffOrAdmin()){
-    html += '<div class="divider-label">Reports</div><div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;gap:6px;">';
-    html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'supplier\')">🏭 Supplier sales</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'dayday\')">📅 Day by day</button>';
-    html += '<button class="btn btn-ghost" onclick="FHLTools.openReport(\'movers\')">🔥🐌 Fast / slow</button><button class="btn btn-ghost" onclick="FHLTools.openReport(\'suppx\')">📤 Supplier Excel</button>';
-    html += '</div>';
-  }
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
@@ -13925,7 +13940,7 @@ function showStartupRecovery(error){
   var view = 'home', ctx = {};
   function g(n){ try{ return (0,eval)(n); }catch(e){ return undefined; } }
   function H(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
-  function rows(){ try{ return getAllRows(); }catch(e){ return []; } }
+  function rows(){ try{ var all = getAllRows(); return isPromoterUser() ? all.filter(stockSummaryRowVisible) : all; }catch(e){ return []; } }
   function qtyOf(r){ var q = parseFloat(effectiveQty(r)); return isNaN(q) ? 0 : q; }
   function priceOf(r){ try{ var p = priceForRow(r); return (p===undefined||p===null||p==='') ? '' : p; }catch(e){ return ''; } }
   function fmt(n){ var x = Number(n); return isNaN(x) ? String(n==null?'':n) : (Math.round(x*1000)/1000).toString(); }
@@ -14227,7 +14242,7 @@ function showStartupRecovery(error){
     (state.stockMovements||[]).forEach(function(m){
       if(!m || m.type !== 'sale') return;
       var t = Number(m.ts)||0; if(t < from || t >= to) return;
-      var r = idx[bc(m.barcode)], u = Math.abs(Number(m.delta)||0), pr = r ? (Number(priceOf(r))||0) : 0;
+      var r = idx[bc(m.barcode)]; if(isPromoterUser() && !r) return; var u = Math.abs(Number(m.delta)||0), pr = r ? (Number(priceOf(r))||0) : 0;
       out.push({ts:t, day:new Date(t).getDate(), ymd:ymdOf(t), units:u, value:u*pr, row:r, party:r ? (party(r)||'—') : '—', brand:r ? String(r.Brand||'—') : '—', bc:bc(m.barcode)});
     });
     return out;
@@ -14252,10 +14267,11 @@ function showStartupRecovery(error){
   var ACTIVE_SUP = ['SAN029','M0007','M0080','E0012','IMP003','A0356','INF024','J0005','R0036','F0027','M0020','ASH073','ASH091'];
   function isOwn(r){ return String((r && r.Brand) || '').trim().toUpperCase() === 'GTRON'; }
   function supKey(s){ return s.brand && String(s.brand).trim().toUpperCase() === 'GTRON' ? 'GTRON' : s.party; }
-  function supOk(s){ return supKey(s) === 'GTRON' || ACTIVE_SUP.indexOf(s.party) >= 0; }
+  function supOk(s){ return isPromoterUser() || supKey(s) === 'GTRON' || ACTIVE_SUP.indexOf(s.party) >= 0; }
   function supOptions(sel){
     var names = {}; rows().forEach(function(r){ var p = party(r); if(p && !names[p]) names[p] = r['Party Name'] || ''; });
-    return '<option value="">All active suppliers</option><option value="GTRON"'+(sel==='GTRON'?' selected':'')+'>★ GTRON (own brand)</option>' + ACTIVE_SUP.map(function(p){ return '<option value="'+H(p)+'"'+(sel===p?' selected':'')+'>'+H(p+(names[p]?' · '+names[p]:''))+'</option>'; }).join('');
+    var codes = isPromoterUser() ? currentUserPartyCodes() : ACTIVE_SUP;
+    return '<option value="">'+(isPromoterUser()?'All my parties':'All active suppliers')+'</option>' + (isPromoterUser() ? '' : '<option value="GTRON"'+(sel==='GTRON'?' selected':'')+'>★ GTRON (own brand)</option>') + codes.map(function(p){ return '<option value="'+H(p)+'"'+(sel===p?' selected':'')+'>'+H(p+(names[p]?' · '+names[p]:''))+'</option>'; }).join('');
   }
   function supplierData(){
     var ym = ctx.rm || monthNow(), pv = monthShift(ym, -1), sel = ctx.rp || '', r1 = monthRange(ym), r0 = monthRange(pv);
@@ -14477,7 +14493,7 @@ function showStartupRecovery(error){
       if(stack.length){ var st = stack.pop(); view = st.view; ctx = st.ctx; render(); return; }
       if(view==='home' || ctx.direct) this.close(); else { view = 'home'; render(); } },
     openInScan: function(code){ stack = []; this.close(); try{ setTab('scan'); lookupBarcode(code); }catch(e){} },
-    openReport: function(v){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
+    openReport: function(v){ if(typeof isStaffOrAdmin==='function' && !(isStaffOrAdmin() || isPromoterUser()) ) return; if(isPromoterUser() && !/^(supplier|dayday|movers)$/.test(v)) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
     exportSupplier: exportSupplier, exportSupp: exportSupp, exportDay: exportDay, exportMovers: exportMovers, exportBrand: exportBrand, _supText: supText,
     openDirect: function(v){ if(!isAdm()) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
     go: function(v){ if(/^(users|audit|devices|sales|approval|sync)$/.test(v) && !isAdm()) return; view = v; render(); el().scrollTop = 0; },
