@@ -14,9 +14,9 @@
 
 <!-- Native CameraX/MLKit Bridge Used -->
 <script src="js/xlsx.full.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="js/JsBarcode.all.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js';document.head.appendChild(s)"></script>
+<script src="js/jszip.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';document.head.appendChild(s)"></script>
+<script src="js/jspdf.umd.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';document.head.appendChild(s)"></script>
 <script>
 /* Backend switch: Supabase (default) or Firebase (localStorage fhl_backend = 'firebase'). App updates still use Firebase/GitHub release info. */
 (function(){
@@ -704,6 +704,35 @@ body.native-barcode-scanning #nativeScannerCancel{display:block;}
 #bootSplash .boot-fallback img{width:min(60vw,260px);height:auto;border-radius:30px;box-shadow:0 10px 40px rgba(255,200,0,.35)}
 #bootSplashStatus{position:absolute;left:0;right:0;bottom:5%;font-size:13px;opacity:.85;letter-spacing:.3px;text-align:center;padding:0 20px;text-shadow:0 1px 6px #000}
 body.role-promoter #navData{display:none!important;}
+
+/* ---- 6.7.0 Stock Summary (simple) ---- */
+.stock-sum-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;}
+.stock-sum-title{font-size:13px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);}
+.stock-sum-refresh{width:32px;height:32px;min-height:32px!important;padding:0!important;border-radius:50%!important;font-size:17px;line-height:1;color:var(--text);background:rgba(255,255,255,.08)!important;border:1px solid var(--ui-border)!important;}
+.stock-sum-main{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.stock-sum-main small{display:block;font-size:11px;color:var(--muted);margin-bottom:2px;}
+.stock-sum-main b{font-size:24px;font-weight:800;letter-spacing:-.4px;line-height:1.15;color:var(--text);}
+.stock-sum-main b i{font-size:12px;font-weight:600;font-style:normal;color:var(--muted);}
+.stock-sum-sub{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:12px;padding-top:10px;border-top:1px solid var(--ui-border);font-size:12px;color:var(--muted);}
+.stock-sum-sub b{color:var(--text);font-weight:700;margin-left:3px;}
+.stock-sum-sync{margin-top:8px;font-size:11px;color:var(--muted);}
+
+/* ---- 6.7.0 Liquid Frosted Glass ---- */
+body.theme-frosted{--ui-panel:linear-gradient(135deg,rgba(255,255,255,.22),rgba(255,255,255,.06) 55%,rgba(255,255,255,.12));--ui-border:rgba(255,255,255,.28);--ui-blur:38px;--ui-radius:28px;--ui-control-radius:18px;--ui-shadow:0 22px 50px rgba(0,0,0,.30),inset 0 1.5px 0 rgba(255,255,255,.45),inset 0 -1px 0 rgba(255,255,255,.08);--ui-nav-radius:30px;--ui-input-bg:rgba(255,255,255,.10);background:radial-gradient(ellipse 70% 45% at 12% 8%,rgba(124,140,255,.42),transparent 60%),radial-gradient(ellipse 60% 40% at 92% 30%,rgba(255,120,200,.28),transparent 60%),radial-gradient(ellipse 70% 45% at 30% 95%,rgba(40,220,200,.30),transparent 60%),radial-gradient(ellipse 50% 35% at 85% 92%,rgba(255,190,90,.20),transparent 60%),#0b0d16!important;background-attachment:fixed!important;}
+body.theme-frosted .card,body.theme-frosted .form-card,body.theme-frosted .ios-group{backdrop-filter:blur(var(--ui-blur)) saturate(185%)!important;-webkit-backdrop-filter:blur(var(--ui-blur)) saturate(185%)!important;position:relative;}
+body.theme-frosted .card:before,body.theme-frosted .ios-group:before{content:"";display:block;position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:linear-gradient(115deg,rgba(255,255,255,.18),transparent 38%);opacity:.7;}
+body.theme-frosted .btn-ghost{background:rgba(255,255,255,.12)!important;}
+body.theme-frosted{--login-bg:radial-gradient(circle at 18% 12%,rgba(116,137,255,.45),transparent 34%),radial-gradient(circle at 84% 88%,rgba(62,225,190,.30),transparent 36%),radial-gradient(circle at 80% 20%,rgba(255,120,200,.25),transparent 34%),linear-gradient(160deg,#1a2040 0%,#0b0d16 70%);}
+
+#app{background:transparent!important;}
+/* ---- 6.7.0 Wallpaper: theme blends over the picture ---- */
+body.has-wp,body.has-wp[class]{background:transparent!important;background-color:transparent!important;}
+body.has-wp::before{content:"";position:fixed;inset:0;z-index:-2;background:var(--wp-img) center/cover no-repeat;pointer-events:none;}
+body.has-wp::after{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(rgba(8,10,16,.22),rgba(8,10,16,.46));pointer-events:none;}
+body.has-wp[class]{--ui-panel:linear-gradient(145deg,rgba(255,255,255,.17),rgba(255,255,255,.05)),color-mix(in srgb,var(--accent) 9%,rgba(14,16,24,.40));--ui-border:rgba(255,255,255,.22);--ui-blur:24px;--ui-shadow:0 16px 40px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.22);--ui-nav-bg:rgba(14,16,24,.45);}
+body.has-wp[class] .card,body.has-wp[class] .form-card,body.has-wp[class] .ios-group,body.has-wp[class] .bento-tile{backdrop-filter:blur(var(--ui-blur)) saturate(170%)!important;-webkit-backdrop-filter:blur(var(--ui-blur)) saturate(170%)!important;}
+body.has-wp .header{background:rgba(12,14,22,.38)!important;}
+.wp-thumb{width:34px;height:34px;border-radius:9px;background:#222 center/cover no-repeat;border:1px solid var(--border2);flex:none;}
 </style>
 </head>
 <body>
@@ -7663,9 +7692,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.6.2';
-const UPDATE_CHECK_VERSION = '6.6.2';
-const APP_BUILD = '233';
+const APP_VERSION = '6.7.0';
+const UPDATE_CHECK_VERSION = '6.7.0';
+const APP_BUILD = '234';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -7719,23 +7748,14 @@ const DEFAULT_USER_ROLES = {
 
 let state = {
   tab: 'scan',
-  theme: 'liquidglass',
+  theme: 'frosted',
   themes: [
-    { id:'liquidglass', name:'Liquid Glass', bg:'#0B0D14', panel:'#1B1F2C', border:'#262B3B', border2:'#333A4F', text:'#EEF0F6', accent:'#6C7DFF', glass:true, blur:28, radius:18, shadow:'glass', bgVariant:'spatial' },
-    { id:'spatial', name:'Spatial UI', bg:'#080A14', panel:'#161A2A', border:'#232A42', border2:'#2E3654', text:'#EBEEFA', accent:'#7C8CFF', glass:true, blur:22, radius:20, shadow:'soft', bgVariant:'spatial-strong' },
-    { id:'bento', name:'Bento Grid', bg:'#101216', panel:'#1A1D24', border:'#282C36', border2:'#343945', text:'#F2F3F6', accent:'#4CD6B0', glass:false, blur:6, radius:14, shadow:'flat', bgVariant:'plain' },
-    { id:'glassmorphism', name:'Glassmorphism', bg:'#0E1420', panel:'#1E2740', border:'#2C3757', border2:'#3B4870', text:'#F0F3FF', accent:'#59C7F7', glass:true, blur:30, radius:16, shadow:'glass', bgVariant:'mesh' },
-    { id:'material3', name:'Material 3 (Material You)', bg:'#1C1B1F', panel:'#2B2930', border:'#3A3841', border2:'#49454F', text:'#E6E1E5', accent:'#D0BCFF', glass:false, blur:4, radius:28, shadow:'flat', bgVariant:'plain' },
-    { id:'neumorphism', name:'Neumorphism (Soft UI)', bg:'#20232A', panel:'#20232A', border:'#2A2E38', border2:'#343945', text:'#E4E6EB', accent:'#8FA6FF', glass:false, blur:0, radius:20, shadow:'neu', bgVariant:'plain' },
-    { id:'claymorphism', name:'Claymorphism', bg:'#241E33', panel:'#3A2F52', border:'#4A3D68', border2:'#5B4C7E', text:'#F5F0FF', accent:'#FF9A62', glass:false, blur:0, radius:26, shadow:'clay', bgVariant:'plain' },
-    { id:'aurora', name:'Aurora UI', bg:'#080614', panel:'#181430', border:'#2A2450', border2:'#382E68', text:'#F2EEFF', accent:'#B983FF', glass:true, blur:24, radius:20, shadow:'glass', bgVariant:'aurora' },
-    { id:'mesh', name:'Mesh Gradient UI', bg:'#0C0E18', panel:'#1A1D2E', border:'#282C42', border2:'#343A56', text:'#EEF0FA', accent:'#FF7AC6', glass:true, blur:22, radius:18, shadow:'glass', bgVariant:'mesh' },
-    { id:'visionos', name:'VisionOS Style UI', bg:'#0A0A0C', panel:'rgba(255,255,255,0.08)', border:'rgba(255,255,255,0.14)', border2:'rgba(255,255,255,0.2)', text:'#FFFFFF', accent:'#5AC8FA', glass:true, blur:36, radius:26, shadow:'glass', bgVariant:'vision' },
-    { id:'combo1', name:'Liquid Glass + Spatial UI + Bento', bg:'#090B12', panel:'#181C2A', border:'#252B40', border2:'#323A56', text:'#EEF0F8', accent:'#6C7DFF', glass:true, blur:26, radius:18, shadow:'glass', bgVariant:'spatial-strong' },
-    { id:'darkluxury', name:'Dark Luxury + Glassmorphism', bg:'#0A0805', panel:'#1C160E', border:'#2E2417', border2:'#4A3A22', text:'#F5EDDD', accent:'#D4AF37', glass:true, blur:26, radius:14, shadow:'glass', bgVariant:'plain' },
+    { id:'frosted', name:'Liquid Frosted Glass', bg:'#0B0D14', panel:'#1B1F2C', border:'#2B3148', border2:'#3A4260', text:'#F4F6FC', accent:'#7C8CFF', glass:true, blur:36, radius:24, shadow:'glass', bgVariant:'plain' },
+    { id:'darkluxury', name:'Dark Luxury Gold', bg:'#0A0805', panel:'#1C160E', border:'#2E2417', border2:'#4A3A22', text:'#F5EDDD', accent:'#D4AF37', glass:true, blur:26, radius:14, shadow:'glass', bgVariant:'plain' },
     { id:'m3bento', name:'Material 3 + Bento Grid', bg:'#191A20', panel:'#26282F', border:'#34363E', border2:'#42454E', text:'#E5E7EC', accent:'#9AC7FF', glass:false, blur:4, radius:22, shadow:'flat', bgVariant:'plain' }
   ],
-  wallpaper: localStorage.getItem('app-wallpaper') || '',
+  wallpaper: (function(){ try{ return localStorage.getItem('app-wallpaper') || ''; }catch(e){ return ''; } })(),
+  wallpaperAccent: (function(){ try{ return localStorage.getItem('app-wallpaper-accent') || ''; }catch(e){ return ''; } })(),
   contactAdminLink: localStorage.getItem('contact-admin-link') || '',
   user: null, // {username, role: 'admin'|'staff'}
   appLocked: localStorage.getItem('app-locked') === '1',
@@ -8272,6 +8292,7 @@ function selectTheme(themeId){
 
 function applyTheme(themeId){
   const t = state.themes.find(x=>x.id===themeId) || state.themes[0];
+  themeId = t.id;
   state.theme = themeId;
   const r = document.documentElement.style;
   r.setProperty('--bg', state.wallpaper ? 'transparent' : t.bg);
@@ -8285,11 +8306,12 @@ function applyTheme(themeId){
   r.setProperty('--border', t.border);
   r.setProperty('--border2', t.border2);
   r.setProperty('--text', t.text);
-  r.setProperty('--accent', t.accent);
-  r.setProperty('--accent-dim', t.accent + '1F');
+  const accent = (state.wallpaper && state.wallpaperAccent) ? state.wallpaperAccent : t.accent;
+  r.setProperty('--accent', accent);
+  r.setProperty('--accent-dim', accent + '1F');
   r.setProperty('--radius', (t.radius||18) + 'px');
   r.setProperty('--radius-sm', Math.max(10, (t.radius||18) - 4) + 'px');
-  r.setProperty('--accent-contrast', (t.id==='claymorphism' || t.id==='darkluxury') ? '#1A1408' : '#0B0D14');
+  r.setProperty('--accent-contrast', accentIsLight(accent) ? '#14110A' : '#FFFFFF');
 
   const sp = SHADOW_PRESETS[t.shadow] || SHADOW_PRESETS.glass;
   r.setProperty('--shadow-card', sp.card);
@@ -8303,12 +8325,11 @@ function applyTheme(themeId){
 
   // Background mood: which radial/mesh/aurora backdrop this theme uses
   const bodyClasses = (state.largeFont ? ['large-font'] : []).concat(['bg-' + (t.bgVariant || 'plain'), 'theme-' + t.id]);
+  if(state.wallpaper) bodyClasses.push('has-wp');
   document.body.className = bodyClasses.join(' ');
   render();
-  document.body.style.backgroundImage = state.wallpaper ? 'url(' + state.wallpaper + ')' : 'none';
-  document.body.style.backgroundSize = 'cover';
-  document.body.style.backgroundPosition = 'center';
-  document.body.style.backgroundAttachment = 'fixed';
+  if(state.wallpaper) r.setProperty('--wp-img', 'url("' + state.wallpaper + '")'); else r.removeProperty('--wp-img');
+  document.body.style.backgroundImage = '';
   document.querySelector('meta[name="theme-color"]').setAttribute('content', t.bg);
   localStorage.setItem('app-theme', themeId);
 }
@@ -8354,23 +8375,75 @@ function openContactAdminLink(){
   const w = window.open(value, '_blank');
   if(!w) window.location.href = value;
 }
+function accentIsLight(hex){
+  const m = /^#?([0-9a-f]{6})/i.exec(String(hex||''));
+  if(!m) return false;
+  const n = parseInt(m[1],16), r=(n>>16)&255, g=(n>>8)&255, b=n&255;
+  return (0.299*r + 0.587*g + 0.114*b) > 150;
+}
+// Pick a pleasant accent from the picture: weighted average of the saturated, mid-light pixels.
+function wallpaperAccentFrom(img){
+  try{
+    const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0, 32, 32);
+    const d = x.getImageData(0,0,32,32).data;
+    let R=0,G=0,B=0,W=0;
+    for(let i=0;i<d.length;i+=4){
+      const r=d[i], g=d[i+1], b=d[i+2], mx=Math.max(r,g,b), mn=Math.min(r,g,b), l=(mx+mn)/510;
+      const sat = mx===mn ? 0 : (mx-mn)/(255-Math.abs(mx+mn-255));
+      if(l<0.18 || l>0.88) continue;
+      const w = sat*sat + 0.001;
+      R+=r*w; G+=g*w; B+=b*w; W+=w;
+    }
+    if(!W) return '';
+    let r=R/W/255, g=G/W/255, b=B/W/255;
+    const mx=Math.max(r,g,b), mn=Math.min(r,g,b); let h=0, s=0, l=(mx+mn)/2;
+    if(mx!==mn){
+      const dd=mx-mn; s = l>0.5 ? dd/(2-mx-mn) : dd/(mx+mn);
+      h = mx===r ? (g-b)/dd + (g<b?6:0) : mx===g ? (b-r)/dd + 2 : (r-g)/dd + 4; h/=6;
+    }
+    if(s < 0.12) return '';
+    s = Math.max(0.6, Math.min(0.9, s)); l = 0.62;
+    const q = l<0.5 ? l*(1+s) : l+s-l*s, p = 2*l-q;
+    const f = (t)=>{ if(t<0)t+=1; if(t>1)t-=1; if(t<1/6) return p+(q-p)*6*t; if(t<1/2) return q; if(t<2/3) return p+(q-p)*(2/3-t)*6; return p; };
+    const hx = (v)=>('0'+Math.round(v*255).toString(16)).slice(-2);
+    return '#' + hx(f(h+1/3)) + hx(f(h)) + hx(f(h-1/3));
+  }catch(e){ return ''; }
+}
 function handleWallpaperUpload(input){
-  const file = input.files[0];
+  const file = input && input.files && input.files[0];
   if(!file) return;
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    state.wallpaper = e.target.result;
-    localStorage.setItem('app-wallpaper', state.wallpaper);
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    let data = '', accent = wallpaperAccentFrom(img);
+    const tries = [[1280,0.82],[960,0.72],[720,0.65]];
+    for(let k=0;k<tries.length;k++){
+      const max = tries[k][0], sc = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width*sc)); c.height = Math.max(1, Math.round(img.height*sc));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      data = c.toDataURL('image/jpeg', tries[k][1]);
+      try{
+        localStorage.setItem('app-wallpaper', data);
+        if(accent) localStorage.setItem('app-wallpaper-accent', accent); else localStorage.removeItem('app-wallpaper-accent');
+        break;
+      }catch(e){ data = ''; }
+    }
+    URL.revokeObjectURL(url);
+    input.value = '';
+    if(!data){ showToast('Wallpaper too large to save', true); return; }
+    state.wallpaper = data; state.wallpaperAccent = accent || '';
     applyTheme(state.theme);
-    render();
+    showToast('✓ Wallpaper set');
   };
-  reader.readAsDataURL(file);
+  img.onerror = () => { URL.revokeObjectURL(url); showToast('Could not read that image', true); };
+  img.src = url;
 }
 function clearWallpaper(){
-  state.wallpaper = '';
-  localStorage.removeItem('app-wallpaper');
+  state.wallpaper = ''; state.wallpaperAccent = '';
+  try{ localStorage.removeItem('app-wallpaper'); localStorage.removeItem('app-wallpaper-accent'); }catch(e){}
   applyTheme(state.theme);
-  render();
+  showToast('Wallpaper removed');
 }
 
 // Aging's "recent sale" figures depend on stockMovements, which otherwise only
@@ -11095,7 +11168,11 @@ function getDashboardAnalytics(){
 function renderScan(){
   let html = '';
   const analytics = getDashboardAnalytics();
-  html += '<div class="card" style="margin-bottom:12px;"><div class="product-title" style="margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>📊 Stock Summary</span><button class="btn btn-ghost btn-sm" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? 'Refreshing…' : '🔄 Refresh') + '</button></div><div class="stock-summary-sync" style="font-size:12px;color:var(--muted);margin:-2px 0 8px;">' + syncBadge() + '</div><div class="stats-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"><div class="stat-card"><small>Total Stock</small><b>' + fmtInt(analytics.totalQty) + ' pcs</b></div><div class="stat-card"><small>Stock Value (cost)</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div><div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;"><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#7C3AED,#A855F7);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(168,85,247,.2);">Products qty <b style="color:#FFFFFF!important;">' + fmtInt(analytics.productCount) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#DB2777,#F472B6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(244,114,182,.2);">Brand qty <b style="color:#FFFFFF!important;">' + fmtInt(analytics.brandCount) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#0F766E,#14B8A6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(20,184,166,.2);">Home appliances <b style="color:#FFFFFF!important;">' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span class="stock-category-pill" style="display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#1D4ED8,#3B82F6);color:#FFFFFF!important;padding:7px 10px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 5px 14px rgba(59,130,246,.2);">Electronics <b style="color:#FFFFFF!important;">' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div></div>';
+  html += '<div class="card stock-sum" style="margin-bottom:12px;">'
+    + '<div class="stock-sum-head"><span class="stock-sum-title">Stock Summary</span><button class="stock-sum-refresh" aria-label="Refresh stock" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? '…' : '↻') + '</button></div>'
+    + '<div class="stock-sum-main"><div><small>Total stock</small><b>' + fmtInt(analytics.totalQty) + '<i> pcs</i></b></div><div><small>Value (cost)</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div>'
+    + '<div class="stock-sum-sub"><span>Products <b>' + fmtInt(analytics.productCount) + '</b></span><span>Brands <b>' + fmtInt(analytics.brandCount) + '</b></span><span>Appliances <b>' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span>Electronics <b>' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div>'
+    + '<div class="stock-sum-sync">' + syncBadge() + '</div></div>';
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
@@ -12588,6 +12665,7 @@ function renderSettings(){
   html += '<div class="ios-group">';
   const activeThemeObj = state.themes.find(t=>t.id===state.theme) || state.themes[0];
   html += iosRow('🎨', 'linear-gradient(#FF2D55,#C7003D)', 'App Theme', '<button class="btn btn-accent btn-sm" onclick="openThemePicker()">' + esc(activeThemeObj.name) + '</button>');
+  html += iosRow('🖼️', 'linear-gradient(#34C759,#248A3D)', 'Wallpaper', (state.wallpaper ? '<span class="wp-thumb" style="background-image:url(' + "'" + state.wallpaper + "'" + ');"></span>' : '') + '<button class="btn btn-accent btn-sm" onclick="document.getElementById(\'wpInput\').click()">' + (state.wallpaper ? 'Change' : 'Choose') + '</button>' + (state.wallpaper ? '<button class="btn btn-ghost btn-sm" onclick="clearWallpaper()">Remove</button>' : '') + '<input id="wpInput" type="file" accept="image/*" style="display:none" onchange="handleWallpaperUpload(this)">');
   html += iosRow('🔤', 'linear-gradient(#8E8E93,#636366)', 'Display Font', '<button class="btn btn-ghost btn-sm" onclick="state.largeFont = !state.largeFont; render();">' + (state.largeFont ? 'Large' : 'Normal') + '</button>');
   html += '</div>';
 
@@ -14067,6 +14145,7 @@ function showStartupRecovery(error){
   function displayView(){
     var t = top('🎨 Display');
     t += btn('🎨 Change theme', 'FHLTools.close();openThemePicker()');
+    t += btn('🖼️ Wallpaper', 'FHLTools.close();setTab(\'settings\',false,true);', 'btn-ghost');
     t += btn('🔤 Large text: ' + (state.largeFont?'ON':'OFF'), 'state.largeFont=!state.largeFont;render();FHLTools.render()', 'btn-ghost');
     return t + '</div>';
   }
@@ -14329,15 +14408,16 @@ function showStartupRecovery(error){
   }
   function ddData(){
     var ym = ctx.dm || monthNow(), r1 = monthRange(ym), list = salesIn(r1[0], r1[1]);
-    if(ctx.dp) list = list.filter(function(s){ return s.party === ctx.dp; });
+    list = list.filter(supOk);
+    if(ctx.dp) list = list.filter(function(s){ return supKey(s) === ctx.dp; });
     var days = monthDays(ym), byDay = [], i;
     for(i=0;i<=days;i++) byDay[i] = {units:0, value:0, items:{}, parties:{}};
-    list.forEach(function(s){ var x = byDay[s.day]; x.units += s.units; x.value += s.value; x.items[s.bc] = 1; x.parties[s.party] = (x.parties[s.party]||0) + s.units; });
+    list.forEach(function(s){ var x = byDay[s.day]; x.units += s.units; x.value += s.value; x.items[s.bc] = 1; x.parties[supKey(s)] = (x.parties[supKey(s)]||0) + s.units; });
     return {ym:ym, days:days, byDay:byDay, list:list};
   }
   function dayView(){
     var d = ddData(), t = top('📅 Day by day sales');
-    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Month</div><input type="month" style="'+inp+'" value="'+d.ym+'" onchange="FHLTools.set(\'dm\',this.value||\'\')"></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'dp\',this.value)">'+partyOptions(ctx.dp||'')+'</select></div></div>';
+    t += '<div style="display:flex;gap:8px;"><div style="flex:1;"><div style="'+muted+'">Month</div><input type="month" style="'+inp+'" value="'+d.ym+'" onchange="FHLTools.set(\'dm\',this.value||\'\')"></div><div style="flex:1;"><div style="'+muted+'">Supplier</div><select style="'+inp+'" onchange="FHLTools.set(\'dp\',this.value)">'+supOptions(ctx.dp||'')+'</select></div></div>';
     var tu = d.list.reduce(function(a,s){return a+s.units;},0), tv = d.list.reduce(function(a,s){return a+s.value;},0);
     t += '<div style="'+card+'display:flex;justify-content:space-between;"><span>'+monthLabel(d.ym)+' total</span><b>'+fmt(tu)+' units · '+money(tv)+'</b></div>';
     var i;
@@ -14361,7 +14441,7 @@ function showStartupRecovery(error){
       for(i=1;i<=d.days;i++){ var x = d.byDay[i]; s1.push([p2(i)+'/'+d.ym.slice(5)+'/'+d.ym.slice(0,4), x.units, Math.round(x.value*100)/100, Object.keys(x.items).length, Object.keys(x.parties).length]); }
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s1), 'Day by day');
       var idx = rowIdx(), s2 = [['Date','Barcode','Description','Supplier','Brand','Units','Value']];
-      d.list.slice().sort(function(a,b){return a.ts-b.ts;}).forEach(function(s){ var r = s.row||{}; s2.push([s.ymd, s.bc, r.Description||'', s.party, s.brand, s.units, Math.round(s.value*100)/100]); });
+      d.list.slice().sort(function(a,b){return a.ts-b.ts;}).forEach(function(s){ var r = s.row||{}; s2.push([s.ymd, s.bc, r.Description||'', supKey(s), s.brand, s.units, Math.round(s.value*100)/100]); });
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s2), 'All sales');
       saveXlsx(wb, 'FHL_Day_by_Day_'+(ctx.dp||'ALL')+'_'+d.ym+'.xlsx');
     }catch(e){ showToast('Export failed: '+e.message, true); }
