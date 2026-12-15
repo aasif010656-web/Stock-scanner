@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fhl-electronics-v6.1-build-234';
+const CACHE_NAME = 'fhl-electronics-v6.1-build-235';
 const APP_SHELL = [
   '/',
   '/index.html',
