@@ -698,7 +698,8 @@ body.native-barcode-scanning #nativeScannerCancel{display:block;}
 
 #bootSplash{position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;background:#050102;color:#ffe9d6;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;opacity:1;transition:opacity .5s ease}
 #bootSplash.boot-hide{opacity:0;pointer-events:none}
-#bootSplash video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#050102}
+#bootSplash video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#050102;opacity:0;transition:opacity .25s}
+#bootSplash.boot-playing video{opacity:1}
 #bootSplash .boot-fallback{position:absolute;inset:0;display:none;align-items:center;justify-content:center}
 #bootSplash.boot-novideo .boot-fallback{display:flex}
 #bootSplash .boot-fallback img{width:min(60vw,260px);height:auto;border-radius:30px;box-shadow:0 10px 40px rgba(255,200,0,.35)}
@@ -745,7 +746,6 @@ body.theme-frosted .header,body.theme-frosted .nav,body.theme-frosted .bottom-na
 <div id="bootSplash" aria-live="polite">
   <div class="boot-fallback"><img src="icon-512.png" alt="Grand Hyper Electronics"></div>
   <video id="bootSplashVideo" src="splash.mp4" muted playsinline webkit-playsinline autoplay preload="auto" disablepictureinpicture></video>
-  <div id="bootSplashStatus">Syncing latest stock…</div>
 </div>
 <script>
 (function(){
@@ -753,6 +753,8 @@ body.theme-frosted .header,body.theme-frosted .nav,body.theme-frosted .bottom-na
   if(!v || !box) return;
   function fallback(){ box.classList.add('boot-novideo'); try{ v.style.display = 'none'; }catch(e){} }
   v.addEventListener('error', fallback);
+  v.addEventListener('playing', function(){ box.classList.add('boot-playing'); });
+  v.removeAttribute('controls');
   try{ v.muted = true; var p = v.play(); if(p && p.catch) p.catch(fallback); }catch(e){ fallback(); }
 })();
 </script>
@@ -772,11 +774,6 @@ body.theme-frosted .header,body.theme-frosted .nav,body.theme-frosted .bottom-na
   var timer = setInterval(function(){
     var elapsed = Date.now() - start, status = 'connecting', ready = false;
     try{ ready = !!storageReady; status = syncStatus; }catch(e){}
-    var label = document.getElementById('bootSplashStatus');
-    if(label){
-      if(ready && status === 'offline') label.textContent = 'Offline. Using saved data';
-      else if(elapsed > 6000) label.textContent = 'Still connecting…';
-    }
     if((ready && (status === 'synced' || status === 'offline') && elapsed >= 5000) || elapsed >= 10000){
       clearInterval(timer); hide();
     }
@@ -7698,9 +7695,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.0';
-const UPDATE_CHECK_VERSION = '6.8.0';
-const APP_BUILD = '235';
+const APP_VERSION = '6.8.1';
+const UPDATE_CHECK_VERSION = '6.8.1';
+const APP_BUILD = '236';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -11218,7 +11215,7 @@ function renderScan(){
     + '<div class="stock-sum-head"><span class="stock-sum-title">Stock Summary</span><button class="stock-sum-refresh" aria-label="Refresh stock" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? '…' : '↻') + '</button></div>'
     + '<div class="stock-sum-main"><div><small>Total stock</small><b>' + fmtInt(analytics.totalQty) + '<i> pcs</i></b></div><div><small>Value (cost)</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div>'
     + '<div class="stock-sum-sub"><span>Products <b>' + fmtInt(analytics.productCount) + '</b></span><span>Brands <b>' + fmtInt(analytics.brandCount) + '</b></span><span>Appliances <b>' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span>Electronics <b>' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div>'
-    + '<div class="stock-sum-sync">' + syncBadge() + '</div></div>';
+    + '</div>';
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
@@ -12711,7 +12708,7 @@ function renderSettings(){
   html += '<div class="ios-group">';
   const activeThemeObj = state.themes.find(t=>t.id===state.theme) || state.themes[0];
   html += iosRow('🎨', 'linear-gradient(#FF2D55,#C7003D)', 'App Theme', '<button class="btn btn-accent btn-sm" onclick="openThemePicker()">' + esc(activeThemeObj.name) + '</button>');
-  html += iosRow('🖼️', 'linear-gradient(#34C759,#248A3D)', 'Wallpaper', '<button class="btn btn-accent btn-sm" onclick="document.getElementById(\'wpInput\').click()">' + (state.wallpaper ? 'Change' : 'Choose') + '</button>' + (state.wallpaper ? '<button class="btn btn-ghost btn-sm" onclick="clearWallpaper()">Remove</button>' : '') + '<input id="wpInput" type="file" accept="image/*" style="display:none" onchange="handleWallpaperUpload(this)">');
+  html += iosRow('🖼️', 'linear-gradient(#34C759,#248A3D)', 'Wallpaper', '<button class="btn btn-accent btn-sm" onclick="document.getElementById(\'wpInput\').click()">' + (state.wallpaper ? 'Change' : 'Choose') + '</button>' + (state.wallpaper ? '<button class="btn btn-ghost btn-sm" onclick="clearWallpaper()">Remove</button>' : '') + '<input id="wpInput" type="file" accept="image/*,image/heic,image/heif,.heic,.heif,.jpg,.jpeg,.png" style="display:none" onchange="handleWallpaperUpload(this)">');
   if(state.wallpaper){
     const m = state.wpText || 'auto', cur = /^#[0-9a-f]{6}$/i.test(m) ? m : '#ffffff';
     const sel = '<select aria-label="Text colour" onchange="setWpText(this.value)" style="max-width:120px;">' + [['auto','Auto'],['light','White'],['dark','Dark']].map(o=>'<option value="' + o[0] + '"' + (m===o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + (cur!=='#ffffff' || /^#/.test(m) ? '<option value="' + cur + '" selected>Custom</option>' : '') + '</select>';

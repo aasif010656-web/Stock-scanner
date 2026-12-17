@@ -2,6 +2,8 @@ package com.abdulasif.pdtstockscanner;
 
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
@@ -31,6 +33,8 @@ import com.abdulasif.pdtstockscanner.bridge.AndroidNativeBridge;
 import com.abdulasif.pdtstockscanner.bridge.UpdateBridge;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 
@@ -83,7 +87,7 @@ public class MainActivity extends AppCompatActivity {
                     Uri[] results = null;
                     if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                         Uri data = result.getData().getData();
-                        if (data != null) results = new Uri[]{data};
+                        if (data != null) results = new Uri[]{convertHeicIfNeeded(data)};
                     }
                     filePathCallback.onReceiveValue(results);
                     filePathCallback = null;
@@ -144,6 +148,14 @@ public class MainActivity extends AppCompatActivity {
         });
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {
+            // No grey "play" poster while the start-up video loads.
+            @Override
+            public Bitmap getDefaultVideoPoster() {
+                Bitmap b = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                b.eraseColor(Color.rgb(5, 1, 2));
+                return b;
+            }
+
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
@@ -151,16 +163,55 @@ public class MainActivity extends AppCompatActivity {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
-                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        "application/vnd.ms-excel",
-                        "text/csv",
-                        "application/pdf"
-                });
+                boolean wantsImages = false;
+                String[] accept = params != null ? params.getAcceptTypes() : null;
+                if (accept != null) {
+                    for (String a : accept) {
+                        if (a != null && a.toLowerCase().contains("image")) wantsImages = true;
+                    }
+                }
+                if (wantsImages) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                            "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"
+                    });
+                } else {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "application/vnd.ms-excel",
+                            "text/csv",
+                            "application/pdf"
+                    });
+                }
                 fileChooserLauncher.launch(intent);
                 return true;
             }
         });
+    }
+
+    // The WebView cannot decode HEIC/HEIF, so convert such pictures to JPEG before the page sees them.
+    private Uri convertHeicIfNeeded(Uri uri) {
+        try {
+            String type = getContentResolver().getType(uri);
+            String name = String.valueOf(uri.getLastPathSegment()).toLowerCase();
+            boolean heic = (type != null && (type.contains("heic") || type.contains("heif")))
+                    || name.endsWith(".heic") || name.endsWith(".heif");
+            if (!heic) return uri;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = 2;
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp == null) return uri;
+            File out = new File(getCacheDir(), "picked_" + System.currentTimeMillis() + ".jpg");
+            try (FileOutputStream fo = new FileOutputStream(out)) {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 90, fo);
+            }
+            bmp.recycle();
+            return Uri.fromFile(out);
+        } catch (Throwable t) {
+            return uri;
+        }
     }
 
     private void onBarcodeScanned(String code) {
