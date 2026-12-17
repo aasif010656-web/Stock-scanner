@@ -11215,7 +11215,7 @@ function renderScan(){
     + '<div class="stock-sum-head"><span class="stock-sum-title">Stock Summary</span><button class="stock-sum-refresh" aria-label="Refresh stock" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? '…' : '↻') + '</button></div>'
     + '<div class="stock-sum-main"><div><small>Total stock</small><b>' + fmtInt(analytics.totalQty) + '<i> pcs</i></b></div><div><small>Value (cost)</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div>'
     + '<div class="stock-sum-sub"><span>Products <b>' + fmtInt(analytics.productCount) + '</b></span><span>Brands <b>' + fmtInt(analytics.brandCount) + '</b></span><span>Appliances <b>' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span>Electronics <b>' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div>'
-    + '</div>';
+    + '<div class="stock-sum-sync">' + syncBadge() + '</div></div>';
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
