@@ -5791,7 +5791,6 @@ const BRANDS_ACTIVE_VERSION_STORAGE_KEY = 'brands-active-version-v1';
 const STOCK_MOVEMENT_STORAGE_VERSION = 1;
 const STOCK_MOVEMENT_PENDING_STORAGE_KEY = 'stock-movement-cloud-pending-v1';
 const BRANDS_LAST_SYNC_ERROR_STORAGE_KEY = 'brands-last-cloud-sync-error-v1';
-const USER_MANAGEMENT_PENDING_STORAGE_KEY = 'user-management-cloud-pending-v1';
 var brandsCloudState = (function(){
   try{
     const cached = JSON.parse(localStorage.getItem(BRANDS_ACTIVE_VERSION_STORAGE_KEY) || 'null');
@@ -5821,17 +5820,6 @@ let brandsLastCloudSyncError = (function(){
     return value && typeof value === 'object' ? value : null;
   }catch(e){ return null; }
 })();
-let userManagementCloudPending = (function(){
-  try{ return localStorage.getItem(USER_MANAGEMENT_PENDING_STORAGE_KEY) === '1'; }catch(e){ return false; }
-})();
-function markUserManagementCloudPending(){
-  userManagementCloudPending = true;
-  try{ localStorage.setItem(USER_MANAGEMENT_PENDING_STORAGE_KEY, '1'); }catch(e){}
-}
-function clearUserManagementCloudPending(){
-  userManagementCloudPending = false;
-  try{ localStorage.removeItem(USER_MANAGEMENT_PENDING_STORAGE_KEY); }catch(e){}
-}
 const PRICE_DELETE_TOMBSTONE_STORAGE_KEY = 'price-notifs-deletion-tombstones-v1';
 const PRICE_DELETE_TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const PRICE_DELETE_TOMBSTONE_LIMIT = 800;
@@ -6457,25 +6445,231 @@ function queueStockMovementCloudBackfill(delay){
     pushToCloud(true, true, {preserveStatus:true}).catch(function(){});
   }, Math.max(500, Number(delay) || 1200));
 }
-async function syncUserManagementToCloud(){
-  if(!fbReady || !fbDocRef || !firebase || !firebase.firestore){
-    markUserManagementCloudPending();
-    return false;
-  }
+// ---------- Access control: users, roles, device sessions, promoter security ----------
+// Kept in its own small document so every phone sees a change within one poll, merged per user and
+// per session (no whole-list overwrites), and out of reach of older app versions' stale uploads.
+const ACCESS_CACHE_KEY = 'access-control-cache-v1';
+const ACCESS_QUEUE_KEY = 'access-control-queue-v1';
+const SESSION_HEARTBEAT_MS = 20000;
+const SESSION_ONLINE_MS = 60000;
+const LEGACY_SESSION_ONLINE_MS = 130000;
+let accessState = { users:{}, sessions:{}, promoter:{} };
+let accessQueue = [];
+let accessFlushChain = Promise.resolve(true);
+let accessUnsubscribe = null;
+let accessLoaded = false;
+let accessPruned = false;
+let legacySessions = [];
+
+function accessDocRef(){ try{ return fbDocRef ? fbDocRef.collection('control').doc('access') : null; }catch(e){ return null; } }
+function accessDeleteMark(){ return firebase.firestore.FieldValue.delete(); }
+function accessClone(value){ return JSON.parse(JSON.stringify(value)); }
+function applyAccessPatch(target, patch){
+  Object.keys(patch || {}).forEach(function(key){
+    const value = patch[key];
+    if(value && typeof value === 'object' && !Array.isArray(value)){
+      if(value.__fs_delete__){ delete target[key]; return; }
+      if(!target[key] || typeof target[key] !== 'object' || Array.isArray(target[key])) target[key] = {};
+      applyAccessPatch(target[key], value);
+    } else target[key] = value;
+  });
+  return target;
+}
+function persistAccess(){
   try{
-    const payload = { appUsers: state.appUsers || {}, userRoles: state.userRoles || {} };
-    await fbDocRef.firestore.runTransaction(function(transaction){
-      return transaction.get(fbDocRef).then(function(){
-        transaction.set(fbDocRef, payload, { merge:true });
-      });
-    });
-    clearUserManagementCloudPending();
+    localStorage.setItem(ACCESS_CACHE_KEY, JSON.stringify({ users:accessState.users, promoter:accessState.promoter }));
+    localStorage.setItem(ACCESS_QUEUE_KEY, JSON.stringify(accessQueue));
+  }catch(e){}
+}
+function loadAccessCache(){
+  try{
+    const cached = JSON.parse(localStorage.getItem(ACCESS_CACHE_KEY) || 'null');
+    if(cached){ accessState.users = cached.users || {}; accessState.promoter = cached.promoter || {}; }
+    const queued = JSON.parse(localStorage.getItem(ACCESS_QUEUE_KEY) || '[]');
+    if(Array.isArray(queued)) accessQueue = queued;
+  }catch(e){}
+  applyUserOverlay();
+  if(typeof accessState.promoter.locked === 'boolean') state.appLocked = accessState.promoter.locked;
+}
+function flushAccessQueue(){
+  accessFlushChain = accessFlushChain.then(async function(){
+    while(accessQueue.length){
+      const item = accessQueue[0];
+      const ref = item.doc === 'shared' ? fbDocRef : accessDocRef();
+      if(!ref) return false;
+      try{ await ref.set(item.patch, { merge:true }); }
+      catch(error){ console.warn('Access change queued', error); return false; }
+      accessQueue.shift();
+      persistAccess();
+    }
     return true;
-  }catch(error){
-    markUserManagementCloudPending();
-    console.warn('User Management cloud sync queued safely', error);
-    return false;
+  }).catch(function(){ return false; });
+  return accessFlushChain;
+}
+// Applies the change on this phone at once, then sends it (and retries later when offline).
+function writeAccess(patch, docName){
+  const target = docName || 'access';
+  if(target === 'access'){ applyAccessPatch(accessState, accessClone(patch)); applyUserOverlay(); rebuildSessions(); }
+  accessQueue.push({ doc:target, patch:patch });
+  persistAccess();
+  return flushAccessQueue();
+}
+// A deleted user stays deleted even if an older app uploads the old list again.
+function applyUserOverlay(){
+  const users = Object.assign({}, state.appUsers || {});
+  const roles = Object.assign({}, state.userRoles || {});
+  Object.keys(accessState.users || {}).forEach(function(name){
+    const rec = accessState.users[name];
+    if(!rec) return;
+    if(rec.deleted){ if(name !== 'Asif'){ delete users[name]; delete roles[name]; } return; }
+    if(rec.pw) users[name] = rec.pw;
+    if(name !== 'Asif' && rec.role) roles[name] = { role:rec.role, partyCodes:(rec.partyCodes || []).slice(), brandCodes:(rec.brandCodes || []).slice() };
+  });
+  state.appUsers = users;
+  state.userRoles = roles;
+}
+async function syncUsersToCloud(names){
+  const now = Date.now();
+  const patch = { users:{} };
+  const legacy = { appUsers:{}, userRoles:{} };
+  names.forEach(function(name){
+    if(Object.prototype.hasOwnProperty.call(state.appUsers || {}, name)){
+      const rec = { deleted:false, ts:now, pw:state.appUsers[name] };
+      if(name !== 'Asif'){
+        rec.role = getUserRole(name); rec.partyCodes = getUserPartyCodes(name); rec.brandCodes = getUserBrandCodes(name);
+        legacy.userRoles[name] = { role:rec.role, partyCodes:rec.partyCodes, brandCodes:rec.brandCodes };
+      }
+      patch.users[name] = rec;
+      legacy.appUsers[name] = rec.pw;
+    } else {
+      patch.users[name] = { deleted:true, ts:now, pw:'', role:'', partyCodes:[], brandCodes:[] };
+      legacy.appUsers[name] = accessDeleteMark();
+      legacy.userRoles[name] = accessDeleteMark();
+    }
+  });
+  writeAccess(patch);
+  return writeAccess(legacy, 'shared');
+}
+function rebuildSessions(){
+  const map = new Map();
+  (legacySessions || []).forEach(function(s){ if(s && s.id) map.set(s.id, s); });
+  Object.keys(accessState.sessions || {}).forEach(function(id){
+    const s = accessState.sessions[id];
+    if(s && s.username) map.set(id, Object.assign({}, map.get(id), s, { id:id }));
+  });
+  state.activeSessions = Array.from(map.values()).filter(function(s){
+    const rec = accessState.users[s.username];
+    return !(rec && rec.deleted);
+  });
+}
+function isSessionLive(s){
+  if(!s || s.revokedAt || s.loggedOutAt || s.away) return false;
+  return Date.now() - Number(s.lastSeen || 0) < (accessState.sessions[s.id] ? SESSION_ONLINE_MS : LEGACY_SESSION_ONLINE_MS);
+}
+function persistSessionUser(){
+  if(state.user) saveLoginSession(!!localStorage.getItem('app-user'));
+}
+function forceSignOut(message){
+  if(!state.user) return;
+  endActiveSession();
+  state.user = null;
+  localStorage.removeItem('app-user');
+  sessionStorage.removeItem('app-user-session');
+  try{ closeActionModal(); }catch(e){}
+  try{ if(window.FHLTools) window.FHLTools.close(); }catch(e){}
+  render();
+  showToast(message, true);
+}
+// Checks the signed-in user against the latest cloud rules: removed, logged out, or role changed.
+function enforceAccess(){
+  if(!state.user || !state.sessionToken) return;
+  const name = state.user.username;
+  const own = accessState.sessions[state.sessionToken];
+  const old = (legacySessions || []).find(function(s){ return s && s.id === state.sessionToken; });
+  if((own && Number(own.revokedAt) > 0) || (old && Number(old.revokedAt) > Number(state.sessionLoginTs || 0))){
+    forceSignOut('You were logged out from this device by Admin'); return;
   }
+  if(name === 'Asif') return;
+  const rec = accessState.users[name];
+  if(rec && rec.deleted){ forceSignOut('Your account was removed by Admin'); return; }
+  const seq = Number(accessState.promoter.logoutSeq || 0);
+  if(state.sessionLogoutSeq == null){
+    if(accessLoaded){ state.sessionLogoutSeq = seq; persistSessionUser(); }
+  } else if(seq > state.sessionLogoutSeq && state.user.role === 'promoter'){
+    forceSignOut('You have been logged out by the admin'); return;
+  }
+  if(!rec || !rec.role) return;
+  const next = { role:normalizeRoleKey(rec.role), partyCodes:rec.partyCodes || [], brandCodes:rec.brandCodes || [] };
+  const same = state.user.role === next.role &&
+    JSON.stringify(state.user.partyCodes || []) === JSON.stringify(next.partyCodes) &&
+    JSON.stringify(state.user.brandCodes || []) === JSON.stringify(next.brandCodes);
+  if(same) return;
+  Object.assign(state.user, accessClone(next));
+  persistSessionUser();
+  try{ closeActionModal(); }catch(e){}
+  try{ if(window.FHLTools) window.FHLTools.close(); }catch(e){}
+  loadWebsiteNotificationsForUser();
+  updateHeaderSub();
+  render();
+  showToast('Admin updated your access (' + next.role + ')');
+  syncActiveSession();
+}
+function refreshAccessViews(){
+  try{
+    const body = document.getElementById('userMgmtBody');
+    const active = document.activeElement;
+    if(body && isAdminUser() && !(active && body.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName))){
+      const html = renderUserMgmt();
+      if(body._html !== html){
+        body._html = html;
+        body.innerHTML = html;
+        hydrateLucideIcons(body);
+        replaceVisibleEmojiIcons(body);
+      }
+    }
+    if(window.FHLTools && window.FHLTools.refresh) window.FHLTools.refresh(['users','devices','audit']);
+  }catch(e){ console.warn('Live view refresh failed', e); }
+}
+function onAccessData(data){
+  accessState = { users:data.users || {}, sessions:data.sessions || {}, promoter:data.promoter || {} };
+  // Changes not sent yet stay visible on this phone.
+  accessQueue.forEach(function(item){ if(item.doc === 'access') applyAccessPatch(accessState, accessClone(item.patch)); });
+  accessLoaded = true;
+  persistAccess();
+  applyUserOverlay();
+  rebuildSessions();
+  if(typeof accessState.promoter.locked === 'boolean'){
+    if(state.appLocked !== accessState.promoter.locked){
+      state.appLocked = accessState.promoter.locked;
+      try{ localStorage.setItem('app-locked', state.appLocked ? '1' : '0'); }catch(e){}
+      if(state.user && isAdminUser()) render();
+    }
+  } else if(isAdminUser() && state.appLocked){
+    writeAccess({ promoter:{ locked:true } });
+  }
+  enforceAccess();
+  if(!accessPruned && isAdminUser()){
+    accessPruned = true;
+    const stale = {};
+    Object.keys(accessState.sessions).forEach(function(id){
+      if(Date.now() - Number(accessState.sessions[id].lastSeen || 0) > 30 * 86400000) stale[id] = accessDeleteMark();
+    });
+    if(Object.keys(stale).length) writeAccess({ sessions:stale });
+  }
+  refreshAccessViews();
+  if(accessQueue.length) flushAccessQueue();
+}
+function startAccessSync(){
+  if(accessUnsubscribe) return;
+  const ref = accessDocRef();
+  if(!ref) return;
+  accessUnsubscribe = ref.onSnapshot(function(doc){
+    if(doc.metadata && doc.metadata.hasPendingWrites) return;
+    onAccessData(doc.exists ? (doc.data() || {}) : {});
+  }, function(error){ console.warn('Access listener unavailable', error); });
+  document.addEventListener('visibilitychange', function(){ if(state.user && state.sessionToken) syncActiveSession(); });
+  // "Online now" and "last seen" move on even when nothing changes in the cloud.
+  setInterval(function(){ if(!document.hidden) refreshAccessViews(); }, 10000);
 }
 
 // Reads the published version and EVERY chunk back from the Firestore server and compares them with the root
@@ -6732,6 +6926,8 @@ function queueBrandsCloudBackfill(delay){
 async function loadStorage(){
   try{ const op = localStorage.getItem('operator-name'); if(op) state.operatorName = op; }catch(e){}
 
+  loadAccessCache();
+
   // Load from local cache first for instant offline access
   try {
     const cachedOverrides = localStorage.getItem('stock-overrides-cache');
@@ -6835,6 +7031,7 @@ async function loadStorage(){
       if(allowLegacyBrandsData) state.prices = data.prices || state.prices || {};
       state.appUsers = data.appUsers || state.appUsers || {};
       state.userRoles = data.userRoles || state.userRoles || DEFAULT_USER_ROLES;
+      applyUserOverlay();
       state.a7Excels = data.a7Excels || state.a7Excels || [];
       state.a4Excels = data.a4Excels || state.a4Excels || [];
       state.priceChangeNotifications = applyPriceDeleteTombstones(mergeArrayByKey(data.priceChangeNotifications || [], state.priceChangeNotifications || [], function(x){ return x && x.id; }), data.priceChangeNotificationTombstones);
@@ -6842,8 +7039,9 @@ async function loadStorage(){
       state.appNotifications = data.appNotifications || state.appNotifications || [];
       state.pdfImports = mergePdfMetadata(data.pdfImports || state.pdfImports || []);
       cachePdfImports();
-      state.activeSessions = data.activeSessions || state.activeSessions || [];
-      handleRemoteSessionRevocation();
+      legacySessions = data.activeSessions || legacySessions;
+      rebuildSessions();
+      enforceAccess();
       if(data.contactAdminLink !== undefined){ state.contactAdminLink = data.contactAdminLink || ''; try{ localStorage.setItem('contact-admin-link', state.contactAdminLink); }catch(e){} }
       state.latestExcelUpdate = preferLatestExcelUpdate(state.latestExcelUpdate, data.latestExcelUpdate);
       if(excelSnap && excelSnap.exists){ const excelData = excelSnap.data() || {}; state.a7Excels = excelData.a7Excels || state.a7Excels || []; state.a4Excels = excelData.a4Excels || state.a4Excels || []; state.latestExcelUpdate = preferLatestExcelUpdate(state.latestExcelUpdate, excelData.latestExcelUpdate); }
@@ -6921,6 +7119,8 @@ async function loadStorage(){
   updateHeaderSub();
   render();
 
+  startAccessSync();
+
   // Live updates from OTHER devices using the same shared data
   let a7FirstSnapshot = true;
   try{
@@ -6938,6 +7138,7 @@ async function loadStorage(){
       if(!brandsCloudState.activeVersion && !hasBrandsCloudPending()) state.prices = data.prices || state.prices || {};
       state.appUsers = data.appUsers || state.appUsers || {};
       state.userRoles = data.userRoles || state.userRoles || DEFAULT_USER_ROLES;
+      applyUserOverlay();
       const prevA7Excels = state.a7Excels || [];
       state.a7Excels = data.a7Excels || state.a7Excels || [];
       // Notify Staff/Admin devices when a new A7 Talker excel arrives from someone else.
@@ -6966,8 +7167,9 @@ async function loadStorage(){
       state.appNotifications = data.appNotifications || state.appNotifications || [];
       state.pdfImports = mergePdfMetadata(data.pdfImports || state.pdfImports || []);
       cachePdfImports();
-      state.activeSessions = data.activeSessions || state.activeSessions || [];
-      handleRemoteSessionRevocation();
+      legacySessions = data.activeSessions || legacySessions;
+      rebuildSessions();
+      enforceAccess();
       state.latestExcelUpdate = preferLatestExcelUpdate(state.latestExcelUpdate, data.latestExcelUpdate);
       state.stockAdditionNotice = data.stockAdditionNotice || state.stockAdditionNotice || null;
       const latestExcelSignature = state.latestExcelUpdate && (state.latestExcelUpdate.ts || state.latestExcelUpdate.fileName) || '';
@@ -7019,6 +7221,7 @@ async function loadStorage(){
       syncStatus = 'synced';
       updateHeaderSub();
       render();
+      refreshAccessViews();
     }, (listenerError)=>{
       console.warn('Shared Firestore listener unavailable', listenerError);
       // A listener interruption is recoverable and does not prove that the
@@ -7260,7 +7463,7 @@ async function pushToCloud(force, suppressToast, options){
     // A cloud read can still contain an older latest-update field; never let that
     // stale metadata replace a newer locally completed import.
     state.latestExcelUpdate = preferLatestExcelUpdate(state.latestExcelUpdate, cloudExcelData.latestExcelUpdate);
-    if(userManagementCloudPending) await syncUserManagementToCloud();
+    if(accessQueue.length) await flushAccessQueue();
     if(hasBrandsCloudPending()) await syncBrandsStateToCloud();
     // Large Excel imports can create thousands of quantity movements. Publish them
     // in their own bounded version before writing the small shared settings document.
@@ -7287,7 +7490,6 @@ async function pushToCloud(force, suppressToast, options){
       if(pdfRecord && pdfRecord.base64 && !pdfRecord.payloadStored) await savePdfPayloadToCloud(pdfRecord);
     }
     const mergedPdfIndex = mergedPdfImports.map(compactPdfMetadata);
-    const mergedActiveSessions = mergeArrayByKey(cloudData.activeSessions, state.activeSessions, x=>x.id);
     // Adopt the merged results locally too, so THIS device doesn't lose what others added
     state.reports = mergedReports;
     scanLog = mergedScanLog; cacheScanLogLocal();
@@ -7298,7 +7500,6 @@ async function pushToCloud(force, suppressToast, options){
     state.appNotifications = mergedAppNotifications;
     state.pdfImports = mergePdfMetadata(mergedPdfImports);
     cachePdfImports();
-    state.activeSessions = mergedActiveSessions;
     rebuildIndex();
 
     if(fbExcelDocRef) await fbExcelDocRef.set({ a7Excels: mergedA7Excels, a4Excels: mergedA4Excels, latestExcelUpdate: state.latestExcelUpdate || null, updatedAt: Date.now() }, { merge: true });
@@ -7310,15 +7511,11 @@ async function pushToCloud(force, suppressToast, options){
       scanLog: mergedScanLog,
       scanLogTombstones: scanLogTombstones,
       auditLog: mergedAuditLog,
-      appUsers: state.appUsers || {},
-      userRoles: state.userRoles || {},
       a7Template: state.a7Template || null, a7TemplateVersion: A7_TEMPLATE_VERSION,
-      appLocked: !!state.appLocked,
       priceChangeNotifications: mergedPriceNotifs,
       priceChangeNotificationTombstones: priceDeleteTombstones,
       stockMovements: state.stockMovements || [],
       appNotifications: mergedAppNotifications,
-      activeSessions: mergedActiveSessions,
       latestExcelUpdate: state.latestExcelUpdate || null,
       stockAdditionNotice: state.stockAdditionNotice || null,
       contactAdminLink: state.contactAdminLink || '',
@@ -7342,10 +7539,8 @@ async function pushToCloud(force, suppressToast, options){
       if(stockMovementCloudState.activeVersion && !hasStockMovementCloudPending()) sharedPayload.stockMovements = deleteLegacyField;
     }
     await fbDocRef.set(sharedPayload, { merge: true });
-    clearUserManagementCloudPending();
     clearBrandsCloudSyncError();
     syncStatus = 'synced';
-    checkForceLogout();
     render();
     return true;
   }catch(e){
@@ -7699,9 +7894,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.2';
-const UPDATE_CHECK_VERSION = '6.8.2';
-const APP_BUILD = '237';
+const APP_VERSION = '6.8.3';
+const UPDATE_CHECK_VERSION = '6.8.3';
+const APP_BUILD = '238';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8254,8 +8449,9 @@ async function savePasswordModal(){
   state.appUsers[username] = hashPassword(newPass);
   addAuditLog('Password Changed', 'Changed password for user ' + username);
   closeActionModal();
-  const userCloudSynced = await syncUserManagementToCloud();
-  await pushToCloud(true, true); render();
+  const userCloudSynced = await syncUsersToCloud([username]);
+  openUserManagementWindow(); render();
+  pushToCloud(true, true).catch(function(){});
   showToast(userCloudSynced ? '✓ Password updated for ' + username : 'Password updated locally; cloud sync queued.', !userCloudSynced);
 }
 function openRoleModal(username){
@@ -8293,8 +8489,9 @@ async function saveRoleModal(){
   state.userRoles[username] = { role, partyCodes, brandCodes };
   addAuditLog('Role Changed', 'Set ' + username + ' to role ' + role + (partyCodes.length ? ' (parties: ' + partyCodes.join('/') + ')' : '') + (brandCodes.length ? ' (brands: ' + brandCodes.join('/') + ')' : ''));
   closeActionModal();
-  const userCloudSynced = await syncUserManagementToCloud();
-  await pushToCloud(true, true); render();
+  const userCloudSynced = await syncUsersToCloud([username]);
+  openUserManagementWindow(); render();
+  pushToCloud(true, true).catch(function(){});
   showToast(userCloudSynced ? '✓ Role updated for ' + username : 'Role updated locally; cloud sync queued.', !userCloudSynced);
 }
 function selectTheme(themeId){
@@ -9808,63 +10005,50 @@ function currentSessionRecord(){
 }
 async function syncActiveSession(){
   const record = currentSessionRecord();
-  if(!record || !fbReady || !fbDocRef) return;
-  try{
-    const snap = await fbDocRef.get();
-    const cloud = snap.exists ? (snap.data() || {}) : {};
-    const list = Array.isArray(cloud.activeSessions) ? cloud.activeSessions.slice() : [];
-    const index = list.findIndex(s => s && s.id === record.id);
-    if(index >= 0) list[index] = Object.assign({}, list[index], record, {revokedAt: Number(list[index].revokedAt) || 0});
-    else list.push(record);
-    const trimmed = list.filter(s => s && (!s.revokedAt || Date.now() - Number(s.revokedAt) < 30 * 24 * 60 * 60 * 1000)).slice(-50);
-    const notifications = Array.isArray(cloud.appNotifications) ? cloud.appNotifications.slice() : [];
-    if(index < 0 && record.role !== 'admin' && !notifications.some(n => n && n.id === ('active-' + record.id))){
-      notifications.unshift({id:'active-' + record.id, ts:Date.now(), audience:'admin', title:'User active', message:record.username + ' is active on ' + (record.deviceName || 'a device') + '.'});
-      if(notifications.length > 300) notifications.length = 300;
-    }
-    state.activeSessions = trimmed;
-    await fbDocRef.set({activeSessions: trimmed, appNotifications: notifications}, {merge:true});
-  }catch(e){ console.warn('Session sync unavailable', e); }
+  if(!record) return;
+  delete record.revokedAt; // never overwrite an Admin logout with a heartbeat
+  record.away = !!document.hidden;
+  const patch = { sessions:{} };
+  patch.sessions[record.id] = record;
+  applyAccessPatch(accessState, accessClone(patch));
+  rebuildSessions();
+  const ref = accessDocRef();
+  if(!ref) return;
+  try{ await ref.set(patch, { merge:true }); }catch(e){ console.warn('Session sync unavailable', e); }
 }
 function startSessionHeartbeat(){
   if(state.sessionHeartbeat) clearInterval(state.sessionHeartbeat);
   if(!state.user || !state.sessionToken) return;
   syncActiveSession();
-  state.sessionHeartbeat = setInterval(()=>{ if(state.user && state.sessionToken) syncActiveSession(); }, 60000);
+  state.sessionHeartbeat = setInterval(()=>{ if(state.user && state.sessionToken) syncActiveSession(); }, SESSION_HEARTBEAT_MS);
 }
-function handleRemoteSessionRevocation(){
-  if(!state.user || !state.sessionToken) return;
-  const current = (state.activeSessions || []).find(s => s && s.id === state.sessionToken);
-  if(current && Number(current.revokedAt) > Number(state.sessionLoginTs || 0)){
-    if(state.sessionHeartbeat) clearInterval(state.sessionHeartbeat);
-    state.user = null;
-    state.sessionToken = '';
-    state.sessionLoginTs = 0;
-    localStorage.removeItem('app-user');
-    sessionStorage.removeItem('app-user-session');
-    render();
-    showToast('You were logged out from this device by Admin', true);
-  }
+// Devices still on an older app version only read the old session list.
+async function updateLegacySessions(match, changes){
+  if(!fbDocRef || !(legacySessions || []).some(function(s){ return s && match(s); })) return;
+  const snap = await fbDocRef.get();
+  const cloud = snap.exists ? (snap.data() || {}) : {};
+  const list = Array.isArray(cloud.activeSessions) ? cloud.activeSessions : [];
+  legacySessions = list.map(function(s){ return s && match(s) ? Object.assign({}, s, changes) : s; });
+  await fbDocRef.set({ activeSessions: legacySessions }, { merge:true });
 }
 async function revokeActiveSession(id){
   if(!isAdminUser()){ showToast('Only Admin can manage sessions', true); return; }
-  if(!id || !fbReady || !fbDocRef){ showToast('Session control requires an active Firestore connection', true); return; }
-  try{
-    const snap = await fbDocRef.get();
-    const cloud = snap.exists ? (snap.data() || {}) : {};
-    const list = Array.isArray(cloud.activeSessions) ? cloud.activeSessions.slice() : [];
-    const now = Date.now();
-    const updated = list.map(s => s && s.id === id ? Object.assign({}, s, {revokedAt: now}) : s);
-    await fbDocRef.set({activeSessions: updated}, {merge:true});
-    state.activeSessions = updated;
-    addAuditLog('Remote Session Logout', 'Admin revoked session ' + id);
-    showToast('Session logged out');
-    render();
-  }catch(e){ showToast('Could not revoke session', true); }
+  if(!id) return;
+  const now = Date.now();
+  const current = (state.activeSessions || []).find(function(s){ return s && s.id === id; }) || { id:id };
+  const patch = { sessions:{} };
+  patch.sessions[id] = Object.assign({}, current, { revokedAt:now });
+  const sent = await writeAccess(patch);
+  try{ await updateLegacySessions(function(s){ return s.id === id; }, { revokedAt:now }); }catch(e){ console.warn(e); }
+  rebuildSessions();
+  addAuditLog('Remote Session Logout', 'Admin revoked session ' + id);
+  showToast(sent ? 'Session logged out' : 'Offline: logout will be sent when online', !sent);
+  refreshAccessViews();
+  render();
 }
 
 function saveLoginSession(remember){
-  const payload = JSON.stringify({ user: state.user, loginTs: state.sessionLoginTs || Date.now(), sessionToken: state.sessionToken || '' });
+  const payload = JSON.stringify({ user: state.user, loginTs: state.sessionLoginTs || Date.now(), sessionToken: state.sessionToken || '', logoutSeq: state.sessionLogoutSeq });
   if(remember){
     localStorage.setItem('app-user', payload);
     localStorage.setItem('app-remember-me', '1');
@@ -9885,6 +10069,8 @@ function restoreSavedSession(){
         state.user = Object.assign({}, savedUser, { role: savedUser.username === 'Asif' ? 'admin' : normalizeRoleKey(savedUser.role || 'staff') });
         state.sessionToken = parsed.sessionToken || makeSessionToken();
         state.sessionLoginTs = Number(parsed.loginTs) || Date.now();
+        state.sessionLogoutSeq = typeof parsed.logoutSeq === 'number' ? parsed.logoutSeq : null;
+        persistSessionUser(); // keep the same session id across restarts
         startSessionHeartbeat();
       }
       else { localStorage.removeItem('app-user'); sessionStorage.removeItem('app-user-session'); }
@@ -9963,8 +10149,9 @@ async function secureAllPasswords(){
   if(!(await appConfirm('Secure ' + names.length + ' password(s)? Users on app versions older than 6.1.3 must update before they can log in again.', 'Secure passwords'))) return;
   names.forEach(function(u){ state.appUsers[u] = hashPassword(state.appUsers[u]); });
   addAuditLog('Passwords Secured', 'Hashed ' + names.length + ' stored password(s)');
-  const userCloudSynced = await syncUserManagementToCloud();
-  await pushToCloud(true, true); render();
+  const userCloudSynced = await syncUsersToCloud(names);
+  openUserManagementWindow(); render();
+  pushToCloud(true, true).catch(function(){});
   showToast(userCloudSynced ? '✓ Passwords secured' : 'Secured locally; cloud sync queued.', !userCloudSynced);
 }
 
@@ -9986,7 +10173,7 @@ function login(username, password, remember){
   const loginKey = foundKey;
   if(foundKey && (adminOverride || verifyPassword(users[foundKey], password))){
   const roleOfFinder = (loginKey === 'Asif') ? 'admin' : ((state.userRoles && state.userRoles[loginKey] && state.userRoles[loginKey].role) ? state.userRoles[loginKey].role : 'staff');
-  if(state.appLocked && roleOfFinder !== 'admin' && !adminOverride){ showToast('🔒 Login is locked by admin. Promoters cannot login right now.', true); return; }
+  if(state.appLocked && normalizeRoleKey(roleOfFinder) === 'promoter' && !adminOverride){ showToast('🔒 Login is locked by admin. Promoters cannot login right now.', true); return; }
     const realName = loginKey;
     const roleInfo = (state.userRoles && state.userRoles[realName]) ? state.userRoles[realName] : null;
     const role = realName === 'Asif' ? 'admin' : normalizeRoleKey(roleInfo && roleInfo.role ? roleInfo.role : 'staff');
@@ -9999,6 +10186,7 @@ function login(username, password, remember){
     state.user = { username: realName, role: role, partyCodes: partyCodes, brandCodes: brandCodes };
     state.sessionToken = makeSessionToken();
     state.sessionLoginTs = Date.now();
+    state.sessionLogoutSeq = accessLoaded ? Number(accessState.promoter.logoutSeq || 0) : null;
     if(state.user.role === 'admin') {
       state.operatorName = 'Asif';
       localStorage.setItem('operator-name', 'Asif');
@@ -10006,6 +10194,7 @@ function login(username, password, remember){
     loadWebsiteNotificationsForUser();
     saveLoginSession(remember);
     startSessionHeartbeat();
+    if(role !== 'admin' && !adminOverride) addAppNotification({ id:'active-' + state.sessionToken, audience:'admin', title:'User active', message:realName + ' is active on ' + (state.deviceName || 'a device') + '.' });
     addAuditLog(adminOverride ? 'Admin Login As User' : 'Login', adminOverride ? 'Admin opened ' + realName + ' (admin check-in)' : 'User ' + realName + ' logged in');
     updateHeaderSub();
     render();
@@ -10104,47 +10293,32 @@ async function fullHardReset(){
 }
 
 
-function checkForceLogout(){
-  try{
-    const ts = Number(fbDocRef && fbDocRef._forceLogoutTs ? fbDocRef._forceLogoutTs : 0);
-    if(ts && state._lastLogoutCheck && state._lastLogoutCheck >= ts) return;
-    state._lastLogoutCheck = ts;
-    if(ts && state.user && state.user.role === 'promoter'){
-      addAuditLog('Admin Logout', 'Promoter logged out by admin');
-      state.user = null;
-      localStorage.removeItem('app-user');
-      sessionStorage.removeItem('app-user-session');
-      localStorage.setItem('app-user-session', JSON.stringify({user:null, ts: ts}));
-      render();
-      showToast('You have been logged out by the admin');
-    }
-  }catch(e){}
-}
-
 async function toggleAppLock(){
   state.appLocked = !state.appLocked;
   try{ localStorage.setItem('app-locked', state.appLocked ? '1' : '0'); }catch(e){}
-  if(fbReady && fbDocRef){
-    try{ await fbDocRef.set({ appLocked: state.appLocked }, { merge: true }); }catch(e){ console.error('lock sync failed', e); }
-  }
+  const sent = await writeAccess({ promoter:{ locked:state.appLocked, updatedAt:Date.now() } });
   addAuditLog(state.appLocked ? 'Login Locked' : 'Login Unlocked', 'Admin ' + (state.appLocked ? 'locked' : 'unlocked') + ' promoter login');
-  showToast(state.appLocked ? '🔒 Login locked — promoters cannot login' : '🔓 Login unlocked — promoters can login again');
+  if(!sent) showToast('Offline: the change will be sent when online', true);
+  else showToast(state.appLocked ? '🔒 Login locked — promoters cannot login' : '🔓 Login unlocked — promoters can login again');
   render();
 }
 
 async function forceLogoutPromoters(){
   try{
-    const snap = await fbDocRef.get();
-    const data = snap.exists ? (snap.data() || {}) : {};
-    const ts = (Number(data.forceLogoutTs) || 0) + 1; // bump so every promoter device reacts
-    await fbDocRef.set({ forceLogoutTs: ts }, { merge: true });
-    if(state.user && state.user.role === 'promoter'){
-      state.user = null;
-      localStorage.removeItem('app-user');
-      sessionStorage.removeItem('app-user-session');
-    }
+    const now = Date.now();
+    const patch = { promoter:{ logoutSeq:now, updatedAt:now } };
+    const sessions = {};
+    (state.activeSessions || []).forEach(function(x){
+      if(x && !x.revokedAt && !x.loggedOutAt && normalizeRoleKey(x.role) === 'promoter') sessions[x.id] = Object.assign({}, x, { revokedAt:now });
+    });
+    if(Object.keys(sessions).length) patch.sessions = sessions;
+    const sent = await writeAccess(patch);
+    await updateLegacySessions(function(x){ return normalizeRoleKey(x.role) === 'promoter' && !x.revokedAt; }, { revokedAt:now });
+    rebuildSessions();
+    if(state.user && state.user.role === 'promoter') forceSignOut('You have been logged out by the admin');
     addAuditLog('Force Logout Promoters', 'All promoters force-logged-out');
-    showToast('All promoters logged out on all devices');
+    showToast(sent ? 'All promoters logged out on all devices' : 'Offline: logout will be sent when online', !sent);
+    refreshAccessViews();
     render();
   }catch(e){ console.error(e); showToast('Logout failed — check internet', true); }
 }
@@ -10189,23 +10363,18 @@ function endActiveSession(){
   const id = state.sessionToken;
   if(!id) return;
   const now = Date.now();
-  state.activeSessions = (state.activeSessions || []).map(function(x){ return x && x.id === id ? Object.assign({}, x, {loggedOutAt: now}) : x; });
+  const record = currentSessionRecord();
   if(state.sessionHeartbeat){ clearInterval(state.sessionHeartbeat); state.sessionHeartbeat = null; }
   state.sessionToken = '';
   state.sessionLoginTs = 0;
-  if(!fbReady || !fbDocRef) return;
-  // Best effort: tell the cloud this device logged out so Devices / User activity stop counting it.
-  Promise.race([
-    (async function(){
-      const snap = await fbDocRef.get();
-      const cloud = snap.exists ? (snap.data() || {}) : {};
-      const list = Array.isArray(cloud.activeSessions) ? cloud.activeSessions.slice() : [];
-      let touched = false;
-      const updated = list.map(function(x){ if(x && x.id === id){ touched = true; return Object.assign({}, x, {loggedOutAt: now}); } return x; });
-      if(touched) await fbDocRef.set({activeSessions: updated}, {merge:true});
-    })(),
-    new Promise(function(resolve){ setTimeout(resolve, 8000); })
-  ]).catch(function(){});
+  state.sessionLogoutSeq = null;
+  if(record){
+    delete record.revokedAt;
+    const patch = { sessions:{} };
+    patch.sessions[id] = Object.assign(record, { loggedOutAt:now });
+    writeAccess(patch);
+  }
+  updateLegacySessions(function(x){ return x.id === id; }, { loggedOutAt:now }).catch(function(){});
 }
 function logout(){
   addAuditLog('Logout', 'User logged out');
@@ -10464,8 +10633,12 @@ async function handleRestoreFile(fileInput){
     try{ localStorage.setItem('scan-log-tombstones-cache', JSON.stringify(scanLogTombstones)); }catch(e){}
     customProducts = data.customProducts || [];
     state.auditLog = data.auditLog || state.auditLog || [];
-    state.appUsers = data.appUsers || state.appUsers || {};
-    state.userRoles = data.userRoles || state.userRoles || DEFAULT_USER_ROLES;
+    const usersBefore = state.appUsers || {};
+    state.appUsers = Object.assign({}, data.appUsers || {}, usersBefore);
+    state.userRoles = Object.assign({}, data.userRoles || {}, state.userRoles || {});
+    applyUserOverlay();
+    const restoredUsers = Object.keys(state.appUsers).filter(function(name){ return !usersBefore[name]; });
+    if(restoredUsers.length && isAdminUser()) syncUsersToCloud(restoredUsers);
     state.a7Excels = data.a7Excels || state.a7Excels || [];
     state.a4Excels = data.a4Excels || state.a4Excels || [];
     state.priceChangeNotifications = applyPriceDeleteTombstones(mergeArrayByKey(data.priceChangeNotifications || [], state.priceChangeNotifications || [], function(x){ return x && x.id; }), data.priceChangeNotificationTombstones);
@@ -12520,7 +12693,7 @@ function settingsWindowMarkup(title, subtitle, body){
 }
 function openUserManagementWindow(){
   if(!isAdminUser()){ showToast('Only Admin can manage users.', true); return; }
-  openActionModal(settingsWindowMarkup('User Management', 'Manage users, roles, access, and active sessions.', renderUserMgmt()), {settingsWindow:true});
+  openActionModal(settingsWindowMarkup('User Management', 'Manage users, roles, access, and active sessions.', '<div id="userMgmtBody">' + renderUserMgmt() + '</div>'), {settingsWindow:true});
 }
 function toggleUserMgmt(){ openUserManagementWindow(); }
 function setUserFormField(f, v){ if(!isAdminUser()) return; state.userForm[f] = v; }
@@ -12554,8 +12727,9 @@ async function saveUser(){
   }
   addAuditLog('User Saved', 'Added/Updated user ' + u + ' (role: ' + (u==='Asif'?'admin':role) + (partyCodes.length ? ', parties: ' + partyCodes.join('/') : '') + (brandCodes.length ? ', brands: ' + brandCodes.join('/') : '') + ')');
   state.userForm = { username: '', password: '', role: 'promoter', partyCodes: '', brandCodes: '' };
-  const userCloudSynced = await syncUserManagementToCloud();
-  await pushToCloud(true, true); render();
+  const userCloudSynced = await syncUsersToCloud([u]);
+  refreshAccessViews(); render();
+  pushToCloud(true, true).catch(function(){});
   showToast(userCloudSynced ? '✓ User saved to cloud' : 'User saved locally; cloud sync queued.', !userCloudSynced);
 }
 async function deleteUser(u){
@@ -12565,8 +12739,9 @@ async function deleteUser(u){
   delete state.appUsers[u];
   if(state.userRoles) delete state.userRoles[u];
   addAuditLog('User Deleted', 'Deleted user ' + u);
-  const userCloudSynced = await syncUserManagementToCloud();
-  await pushToCloud(true, true); render();
+  const userCloudSynced = await syncUsersToCloud([u]);
+  openUserManagementWindow(); render();
+  pushToCloud(true, true).catch(function(){});
   showToast(userCloudSynced ? '✓ User deleted from cloud' : 'User deleted locally; cloud sync queued.', !userCloudSynced);
 }
 
@@ -12582,14 +12757,11 @@ function changeUserRole(u){
 
 function renderActiveSessions(){
   if(!isAdminUser()) return '';
-  const now = Date.now();
-  const onlineWindow = 2 * 60 * 1000;
-  const sessions = (state.activeSessions || []).filter(s => s && !s.revokedAt && !s.loggedOutAt && (now - Number(s.lastSeen || 0)) < onlineWindow).sort((a,b) => Number(b.lastSeen||0) - Number(a.lastSeen||0));
+  const sessions = (state.activeSessions || []).filter(isSessionLive).sort((a,b) => Number(b.lastSeen||0) - Number(a.lastSeen||0));
   let html = '<div class="divider-label">Active Devices</div>';
   if(!sessions.length) return html + '<div class="empty">No active device sessions yet.</div>';
   sessions.forEach(s => {
-    const age = Date.now() - Number(s.lastSeen || 0);
-    const online = age < 2 * 60 * 1000;
+    const online = true;
     const label = s.deviceName || s.deviceId || 'Unknown device';
     const when = s.lastSeen ? displayDateTime(s.lastSeen) : 'never';
     html += '<div class="settings-item"><div class="settings-label"><span style="color:' + (online ? '#35d07f' : 'var(--dim)') + ';">●</span> ' + esc(label) + ' <span style="font-weight:400;color:var(--dim);">· ' + esc(s.username || '-') + ' · ' + esc(s.role || 'staff') + '<br><small>Last seen: ' + esc(when) + '</small></span></div><button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="revokeActiveSession(\'' + esc(s.id).replace(/'/g,"\\'") + '\')">Logout</button></div>';
@@ -14210,7 +14382,7 @@ function showStartupRecovery(error){
 
   /* ---- Admin-only views (Asif) ---- */
   function isAdm(){ try{ return !!isAdminUser(); }catch(e){ return false; } }
-  function ago(ts){ var d = Date.now() - Number(ts||0); if(!ts) return 'never'; if(d<120000) return 'online now'; if(d<3600000) return Math.round(d/60000)+' min ago'; if(d<86400000) return Math.round(d/3600000)+' h ago'; return Math.round(d/86400000)+' d ago'; }
+  function ago(ts){ var d = Date.now() - Number(ts||0); if(!ts) return 'never'; if(d<60000) return 'just now'; if(d<3600000) return Math.round(d/60000)+' min ago'; if(d<86400000) return Math.round(d/3600000)+' h ago'; return Math.round(d/86400000)+' d ago'; }
   function usersView(){
     var t = top('👥 User activity'), sess = (state.activeSessions||[]).filter(function(x){return x;}), logs = (state.auditLog||[]);
     var names = {}; Object.keys(state.appUsers||{}).forEach(function(u){ names[u]=1; }); sess.forEach(function(x){ names[x.username]=1; });
@@ -14218,7 +14390,7 @@ function showStartupRecovery(error){
       var ss = sess.filter(function(x){ return x.username===u; }), last = ss.reduce(function(a,x){ return Math.max(a, Number(x.lastSeen||0)); }, 0);
       var devs = {}; ss.forEach(function(x){ devs[x.deviceId||x.deviceName||'?']=1; });
       var role = ''; try{ role = getUserRole(u); }catch(e){}
-      return { u:u, role:role, last:last, devices:Object.keys(devs).length, actions:logs.filter(function(l){ return l.user===u; }).length, online: ss.some(function(x){ return !x.revokedAt && !x.loggedOutAt && Date.now()-Number(x.lastSeen||0) < 120000; }) };
+      return { u:u, role:role, last:last, devices:Object.keys(devs).length, actions:logs.filter(function(l){ return l.user===u; }).length, online: ss.some(isSessionLive) };
     }).sort(function(a,b){ return b.last-a.last; });
     t += '<div style="'+muted+'margin-bottom:8px;">'+list.length+' user(s). Last seen comes from logged-in device sessions.</div>';
     list.forEach(function(x){ t += '<div style="'+card+'"><div style="display:flex;justify-content:space-between;"><b>'+(x.online?'<span style="color:#35d07f;">●</span> ':'')+H(x.u)+'</b><span style="'+muted+'">'+H(x.role)+'</span></div><div style="'+muted+'">'+H(ago(x.last))+' · '+x.devices+' device(s) · '+x.actions+' logged action(s)</div></div>'; });
@@ -14244,7 +14416,7 @@ function showStartupRecovery(error){
     var others = sess.filter(function(x){ return x.id!==mine; });
     if(others.length) t += btn('⏻ Logout all other devices','FHLTools.revokeMany(\'\')','btn-ghost');
     sess.forEach(function(x){
-      var on = now-Number(x.lastSeen||0) < 120000;
+      var on = isSessionLive(x);
       t += '<div style="'+card+'"><div style="display:flex;justify-content:space-between;gap:8px;"><b>'+(on?'<span style="color:#35d07f;">●</span> ':'')+H(x.username)+'</b><span style="'+muted+'">'+H(ago(x.lastSeen))+'</span></div><div style="'+muted+'">'+H(x.deviceName||x.deviceId||'Unknown device')+' · since '+H(dstr(x.loginTs))+'</div>' + (x.id===mine ? '<div style="'+muted+'margin-top:4px;">This device</div>' : '<div style="display:flex;gap:8px;margin-top:6px;"><button class="btn btn-ghost btn-sm" onclick="FHLTools.revokeOne(\''+H(x.id)+'\')">Logout this device</button><button class="btn btn-ghost btn-sm" onclick="FHLTools.revokeMany(\''+H(String(x.username).replace(/\'/g,''))+'\')">Logout '+H(x.username)+' everywhere</button></div>') + '</div>';
     });
     return t + '</div>';
@@ -14619,6 +14791,11 @@ function showStartupRecovery(error){
     }catch(e){ showToast('Backup failed: ' + e.message, true); }
   }
   window.FHLTools = {
+    refresh: function(list){
+      var o = document.getElementById('fhlToolsOverlay'); if(!o || o.style.display === 'none' || list.indexOf(view) < 0) return;
+      var a = document.activeElement; if(a && o.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+      render();
+    },
     open: function(){ if(typeof isStaffOrAdmin==='function' && !isStaffOrAdmin()) return; stack = []; view = 'home'; ctx = {}; el().style.display = 'block'; render(); },
     close: function(){ stack = []; var o = document.getElementById('fhlToolsOverlay'); if(o) o.style.display = 'none'; },
     back: function(){
