@@ -760,17 +760,9 @@ body.theme-frosted .header,body.theme-frosted .nav,body.theme-frosted .bottom-na
 .ios-row.stack .ios-row-controls{flex:1 0 100%;margin:8px 0 0;}
 .ios-row.stack .ios-row-controls > div{max-width:none!important;width:100%;}
 .ios-row.stack .ios-row-controls input{flex:1;width:auto!important;min-width:0;}
-.bottom-nav#bottomNav{background:var(--bg-overlay)!important;border:1px solid var(--ui-border,rgba(255,255,255,.14))!important;border-radius:999px!important;box-shadow:0 10px 28px rgba(0,0,0,.28)!important;backdrop-filter:blur(24px) saturate(160%)!important;-webkit-backdrop-filter:blur(24px) saturate(160%)!important;}
+.bottom-nav#bottomNav{background:rgba(255,255,255,.09)!important;border:1px solid rgba(255,255,255,.22)!important;border-radius:999px!important;box-shadow:0 8px 24px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.22)!important;backdrop-filter:blur(22px) saturate(180%)!important;-webkit-backdrop-filter:blur(22px) saturate(180%)!important;}
+body.has-wp.wp-dark .bottom-nav#bottomNav{background:rgba(255,255,255,.38)!important;border-color:rgba(255,255,255,.75)!important;}
 .card.aging-card{padding:0!important;}
-.nav-top-btn{display:none!important;font-size:24px!important;line-height:1;padding:0!important;}
-body.can-back .nav-top-btn{display:inline-flex!important;}
-body.can-back .app-logo-icon{display:none!important;}
-#navHomeBtn{margin-left:auto;font-size:20px!important;}
-body.can-back .header-title{max-width:calc(100% - 180px);}
-.card > .aging-party-header{background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
-body.has-wp[class] .chip-clickable:not([style*="background"]),body.has-wp[class] .detail-value-clickable{color:var(--text)!important;}
-body.has-wp[class] .chip-clickable:not([style*="background"]){background:rgba(10,12,20,.42)!important;}
-body.has-wp.wp-dark[class] .chip-clickable:not([style*="background"]){background:rgba(255,255,255,.62)!important;}
 </style>
 </head>
 <body>
@@ -842,10 +834,8 @@ body.has-wp.wp-dark[class] .chip-clickable:not([style*="background"]){background
 <div id="app">
   <div class="header" id="appHeader" style="display:none;">
 	  <div class="header-main">
-	    <button type="button" id="navBackBtn" class="notification-bell nav-top-btn" onclick="navBack()" aria-label="Back" title="Back">‹</button>
 	    <img src="icon-192.png" class="app-logo-icon" alt="Grand Hyper Electronics logo" onerror="this.onerror=null;this.style.display='none';">
 	    <div class="header-title"><span id="tabTitle">Scan</span></div>
-    <button type="button" id="navHomeBtn" class="notification-bell nav-top-btn" onclick="navHome()" aria-label="Home" title="Home">⌂</button>
     <button id="notificationBell" class="notification-bell" type="button" onclick="openWebsiteNotificationCenter()" aria-label="Open notifications" title="Notifications"><span data-lucide="bell" aria-hidden="true"></span></button>
 	  </div>
 	    <div class="header-sub" id="headerSub">Loading data...</div>
@@ -13874,7 +13864,7 @@ function wireEvents(){
 }
 
 try{ history.replaceState({tab: state.tab}, "", location.href); }catch(e){}
-// ---------- Back navigation: Android button, browser / iOS swipe, and the on-screen Back and Home ----------
+// ---------- Back navigation: Android button and browser / iOS swipe ----------
 // Returns the function that goes back one step, or null when there is nothing left to go back to.
 function navStep(){
   if(state._confirmRequest) return function(){ resolveAppConfirm(false); };
@@ -13925,30 +13915,9 @@ window.handleNativeBack = function(){
   return true;
 };
 window.navBack = function(){ window.handleNativeBack(); };
-// Direct back: close everything and return to Scan.
-window.navHome = function(){
-  if(state._confirmRequest) resolveAppConfirm(false);
-  if(window.FHLTools) window.FHLTools.close();
-  const report = document.getElementById('reportWorkspaceModal');
-  if(report && report.classList.contains('show')){
-    const unsaved = state.reportDirty;
-    closeReportWorkspace();
-    if(unsaved) return; // it is asking whether to save: leave that question on screen
-  }
-  closeAllTransientOverlays();
-  closeNotificationCenter();
-  state._modalReopen = null;
-  state.selectedBrand = null; state.expandedSL = null; state.openAgingParty = null; state.openReportIndex = null;
-  navStack.length = 0;
-  setTab('scan', true);
-  render();
-  window.scrollTo(0, 0);
-  scheduleNavSync();
-};
 function syncNavUI(){
   if(!state.user) navStack.length = 0;
   const can = !!state.user && !!navStep();
-  document.body.classList.toggle('can-back', can);
   // Browser and iOS back work on history entries: keep one in front while there is something to go back to.
   if(can && !(history.state && history.state.fhlGuard)){ try{ history.pushState({fhlGuard:true}, '', location.href); }catch(e){} }
 }
@@ -14383,7 +14352,7 @@ function showStartupRecovery(error){
   var card = 'background:var(--panel,#1B1F2C);border:1px solid var(--border,#262B3B);border-radius:14px;padding:12px;margin:0 0 8px;';
   var inp = 'width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--border2,#333A4F);background:var(--bg-surface,#0B0D14);color:inherit;font-size:15px;margin:0 0 8px;';
   var muted = 'color:var(--muted,#9aa3b8);font-size:12px;';
-  function top(title){ return '<div style="position:sticky;top:0;z-index:2;background:var(--bg-surface,#0B0D14);backdrop-filter:blur(40px) saturate(170%);-webkit-backdrop-filter:blur(40px) saturate(170%);padding:14px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border,#262B3B);"><button class="btn btn-ghost btn-sm" onclick="FHLTools.back()">‹ Back</button><div style="font-weight:700;font-size:17px;flex:1;">'+H(title)+'</div><button class="btn btn-ghost btn-sm" onclick="navHome()" aria-label="Home">⌂ Home</button></div><div style="padding:12px 16px;">'; }
+  function top(title){ return '<div style="position:sticky;top:0;z-index:2;background:var(--bg-surface,#0B0D14);backdrop-filter:blur(40px) saturate(170%);-webkit-backdrop-filter:blur(40px) saturate(170%);padding:14px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border,#262B3B);"><button class="btn btn-ghost btn-sm" onclick="FHLTools.back()">‹ Back</button><div style="font-weight:700;font-size:17px;flex:1;">'+H(title)+'</div></div><div style="padding:12px 16px;">'; }
   function btn(label, js, cls){ return '<button class="btn '+(cls||'btn-accent')+'" style="width:100%;margin:4px 0;" onclick="'+js+'">'+label+'</button>'; }
   function rowItem(r, extra){ return '<div style="'+card+'cursor:pointer;" onclick="FHLTools.openRow(\''+H(String(r.Barcode).replace(/'/g,''))+'\')"><div style="font-weight:600;font-size:14px;">'+H(r.Description||r.Product||'')+'</div><div style="'+muted+'">'+H(r.Barcode||'')+' · '+H(partyLabel(r))+'</div>'+(extra||'')+'</div>'; }
 
