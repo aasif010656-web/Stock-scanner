@@ -762,6 +762,11 @@ body.theme-frosted .header,body.theme-frosted .nav,body.theme-frosted .bottom-na
 .ios-row.stack .ios-row-controls input{flex:1;width:auto!important;min-width:0;}
 .bottom-nav#bottomNav{background:var(--bg-overlay)!important;border:1px solid var(--ui-border,rgba(255,255,255,.14))!important;border-radius:999px!important;box-shadow:0 10px 28px rgba(0,0,0,.28)!important;backdrop-filter:blur(24px) saturate(160%)!important;-webkit-backdrop-filter:blur(24px) saturate(160%)!important;}
 .card.aging-card{padding:0!important;}
+.nav-top-btn{display:none!important;font-size:24px!important;line-height:1;padding:0!important;}
+body.can-back .nav-top-btn{display:inline-flex!important;}
+body.can-back .app-logo-icon{display:none!important;}
+#navHomeBtn{margin-left:auto;font-size:20px!important;}
+body.can-back .header-title{max-width:calc(100% - 180px);}
 .card > .aging-party-header{background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
 body.has-wp[class] .chip-clickable:not([style*="background"]),body.has-wp[class] .detail-value-clickable{color:var(--text)!important;}
 body.has-wp[class] .chip-clickable:not([style*="background"]){background:rgba(10,12,20,.42)!important;}
@@ -837,8 +842,10 @@ body.has-wp.wp-dark[class] .chip-clickable:not([style*="background"]){background
 <div id="app">
   <div class="header" id="appHeader" style="display:none;">
 	  <div class="header-main">
+	    <button type="button" id="navBackBtn" class="notification-bell nav-top-btn" onclick="navBack()" aria-label="Back" title="Back">‹</button>
 	    <img src="icon-192.png" class="app-logo-icon" alt="Grand Hyper Electronics logo" onerror="this.onerror=null;this.style.display='none';">
 	    <div class="header-title"><span id="tabTitle">Scan</span></div>
+    <button type="button" id="navHomeBtn" class="notification-bell nav-top-btn" onclick="navHome()" aria-label="Home" title="Home">⌂</button>
     <button id="notificationBell" class="notification-bell" type="button" onclick="openWebsiteNotificationCenter()" aria-label="Open notifications" title="Notifications"><span data-lucide="bell" aria-hidden="true"></span></button>
 	  </div>
 	    <div class="header-sub" id="headerSub">Loading data...</div>
@@ -7908,9 +7915,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.3';
-const UPDATE_CHECK_VERSION = '6.8.3';
-const APP_BUILD = '238';
+const APP_VERSION = '6.8.4';
+const UPDATE_CHECK_VERSION = '6.8.4';
+const APP_BUILD = '239';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8159,6 +8166,9 @@ function closeActionModal(){
   if(content) content.innerHTML = '';
 }
 function openActionModal(content, options){
+  const from = settingsWindowReopener();
+  if(from) state._modalReopen = from;
+  else if(!document.querySelector('#actionModal.show')) state._modalReopen = null;
   const target = document.getElementById('actionModalContent');
   const modal = document.getElementById('actionModal');
   const html = String(content || '').trim();
@@ -8184,13 +8194,22 @@ function installDialogGuards(){
     return null;
   };
 }
+// The settings window (User Management / Audit Log) currently on screen, as a function that reopens it.
+function settingsWindowReopener(){
+  const title = document.querySelector('#actionModal.show .settings-window-title');
+  if(!title) return null;
+  if(title.textContent === 'User Management') return openUserManagementWindow;
+  if(title.textContent === 'Audit Log') return openAuditLogWindow;
+  return null;
+}
 function appConfirm(message, title){
   return new Promise(function(resolve){
     if(state._confirmRequest){ state._confirmRequest(false); }
+    const reopen = settingsWindowReopener();
     state._confirmRequest = function(result){
-      const done = state._confirmRequest;
       state._confirmRequest = null;
       closeActionModal();
+      if(!result && reopen) reopen();
       resolve(!!result);
     };
     openActionModal(
@@ -8448,7 +8467,7 @@ function openPasswordModal(username){
     '<div style="font-size:13px;color:var(--muted);margin-bottom:10px;">Enter a new password for ' + esc(username) + '.</div>' +
     '<input id="passwordModalInput" type="password" autocomplete="new-password" placeholder="New password" style="width:100%;box-sizing:border-box;margin-bottom:14px;" />' +
     '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
-    '<button class="btn btn-ghost" onclick="closeActionModal()">Cancel</button>' +
+    '<button class="btn btn-ghost" onclick="navBack()">Cancel</button>' +
     '<button class="btn btn-accent" onclick="savePasswordModal()">Save Password</button>' +
     '</div>'
   );
@@ -8484,7 +8503,7 @@ function openRoleModal(username){
     '<input id="roleModalParties" type="text" placeholder="Party codes (optional, comma separated)" value="' + esc(parties) + '" style="width:100%;box-sizing:border-box;margin-bottom:10px;" />' +
     '<input id="roleModalBrands" type="text" placeholder="Brands (optional, comma separated)" value="' + esc(brands) + '" style="width:100%;box-sizing:border-box;margin-bottom:14px;" />' +
     '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
-    '<button class="btn btn-ghost" onclick="closeActionModal()">Cancel</button>' +
+    '<button class="btn btn-ghost" onclick="navBack()">Cancel</button>' +
     '<button class="btn btn-accent" onclick="saveRoleModal()">Save Role</button>' +
     '</div>'
   );
@@ -8920,6 +8939,7 @@ function closeAllTransientOverlays(){
   state._confirmRequest = null;
   state._pendingUpdateUrl = '';
 }
+var navStack = [];
 function setTab(tab, fromBack, animateFromBottomNav){
   if(!state._bypassUnsavedGuard && (state.editProductDirty || state.reportDirty)){
     const targetTab = tab;
@@ -8953,7 +8973,11 @@ function setTab(tab, fromBack, animateFromBottomNav){
   state._pendingTabTransition = shouldAnimateTabChange ? {
     direction: bottomNavOrder.indexOf(tab) < bottomNavOrder.indexOf(previousTab) ? 'backward' : 'forward'
   } : null;
-  if(!fromBack && previousTab !== tab){ try{ history.pushState({tab:tab}, '', location.href); }catch(e){} }
+  // Remember the screen we are leaving, so Back walks the same way home. Full-screen tools are not revisited.
+  if(!fromBack && previousTab !== tab && !['a7','a4','createExcel'].includes(previousTab)){
+    navStack.push(previousTab);
+    if(navStack.length > 30) navStack.shift();
+  }
   document.body.classList.toggle('brands-scroll-stable', tab === 'brands');
   state.tab = tab;
   if(tab === 'a7' || tab === 'a4') startScanInputFocusKeeper(); else stopScanInputFocusKeeper();
@@ -10385,7 +10409,7 @@ function openPromoterSecurityPassword(action, onVerified){
     '<div style="font-weight:800;font-size:18px;margin-bottom:10px;">Administrator Password Required</div>' +
     '<div style="font-size:13px;line-height:1.5;color:var(--muted);margin-bottom:12px;">Enter the current administrator password to ' + esc(state._promoterSecurityAction) + ' promoter access.</div>' +
     '<input id="promoterSecurityPasswordInput" type="password" autocomplete="current-password" placeholder="Administrator password" style="width:100%;box-sizing:border-box;margin-bottom:14px;" />' +
-    '<div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" onclick="closeActionModal()">Cancel</button><button class="btn btn-accent" onclick="confirmPromoterSecurityPassword()">Continue</button></div>'
+    '<div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" onclick="navBack()">Cancel</button><button class="btn btn-accent" onclick="confirmPromoterSecurityPassword()">Continue</button></div>'
   );
   setTimeout(function(){ const input = document.getElementById('promoterSecurityPasswordInput'); if(input) input.focus(); }, 50);
 }
@@ -13850,47 +13874,92 @@ function wireEvents(){
 }
 
 try{ history.replaceState({tab: state.tab}, "", location.href); }catch(e){}
-window.addEventListener("popstate", function(){ document.dispatchEvent(new Event("backbutton")); });
-// ---------- Android hardware back button handler ----------
-window.handleNativeBack = function(){
-  // Anything layered on top of the screen closes first, one layer per press.
-  if(state._confirmRequest){ resolveAppConfirm(false); return true; }
-  const toolsOverlay = document.getElementById('fhlToolsOverlay');
-  if(toolsOverlay && toolsOverlay.style.display === 'block' && window.FHLTools){ window.FHLTools.back(); return true; }
+// ---------- Back navigation: Android button, browser / iOS swipe, and the on-screen Back and Home ----------
+// Returns the function that goes back one step, or null when there is nothing left to go back to.
+function navStep(){
+  if(state._confirmRequest) return function(){ resolveAppConfirm(false); };
   const shown = function(id){ const el = document.getElementById(id); return !!(el && el.classList.contains('show')); };
-  if(shown('actionModal')){ closeActionModal(); return true; }
-  if(shown('themeModal')){ closeThemePicker(); return true; }
-  if(shown('notificationModal')){ closeNotificationCenter(); return true; }
-  if(shown('reportWorkspaceModal')){ closeReportWorkspace(); return true; }
-  if(state.tab === 'data' && state.openReportIndex !== null && state.openReportIndex !== undefined){ state.openReportIndex = null; render(); return true; }
-  // Priority: close modals first.
-  const barcodeModal = document.getElementById('barcodeModal');
-  if(barcodeModal && barcodeModal.classList.contains('show')){ closeBarcodeModal(); return true; }
-  const a7PreviewModal = document.getElementById('a7PreviewModal');
-  if(a7PreviewModal && a7PreviewModal.classList.contains('show')){ closeA7Preview(); return true; }
-  // In brands tab: step-by-step back.
+  const toolsOverlay = document.getElementById('fhlToolsOverlay');
+  if(toolsOverlay && toolsOverlay.style.display === 'block' && window.FHLTools) return function(){ window.FHLTools.back(); };
+  if(shown('actionModal')) return function(){
+    const reopen = state._modalReopen; state._modalReopen = null;
+    // A dialog opened from User Management steps back to User Management.
+    if(reopen && document.querySelector('#roleModalRole,#passwordModalInput,#promoterSecurityPasswordInput')) reopen();
+    else closeActionModal();
+  };
+  if(shown('themeModal')) return closeThemePicker;
+  if(shown('notificationModal')) return closeNotificationCenter;
+  if(shown('reportWorkspaceModal')) return closeReportWorkspace;
+  if(shown('barcodeModal')) return closeBarcodeModal;
+  if(shown('a7PreviewModal')) return closeA7Preview;
+  if(!state.user) return null;
+  if(state.cameraOn) return function(){ stopCamera(); render(); };
+  if(state.tab === 'data' && state.openReportIndex !== null && state.openReportIndex !== undefined) return function(){ state.openReportIndex = null; render(); };
   if(state.tab === 'brands'){
-    if(state.editingProductSL !== null){ cancelEditProduct(); return true; }
-    if(state.editingStockBarcode !== null){ cancelEditStock(); return true; }
-    if(state.expandedSL !== null){ state.expandedSL = null; render(); return true; }
-    if(state.selectedBrand !== null){ closeBrand(); return true; }
-    setTab('scan', true); return true;
+    if(state.editingProductSL !== null) return cancelEditProduct;
+    if(state.editingStockBarcode !== null) return cancelEditStock;
+    if(state.expandedSL !== null) return function(){ state.expandedSL = null; render(); };
+    if(state.selectedBrand !== null) return closeBrand;
   }
-  // In scan tab: close any open form/result/suggestions.
   if(state.tab === 'scan'){
-    if(state.addProductOpen){ closeAddProduct(); return true; }
-    if(state.matchedRow || state.multiMatches || state.notFoundCode){ cancelMatch(); return true; }
-    if(state.showSuggestions){ state.barcodeSuggestions=[]; state.showSuggestions=false; render(); return true; }
-    return false;
+    if(state.addProductOpen) return closeAddProduct;
+    if(state.matchedRow || state.multiMatches || state.notFoundCode) return cancelMatch;
+    if(state.showSuggestions) return function(){ state.barcodeSuggestions=[]; state.showSuggestions=false; render(); };
   }
-  if(state.tab === 'a7'){ closeA7(); return true; }
-  if(state.tab === 'a4'){ closeA4(); return true; }
-  if(state.tab === 'aging'){
-    if(state.openAgingParty !== null){ state.openAgingParty = null; render(); return true; }
-    setTab('scan', true); return true;
-  }
-  setTab('scan', true); return true;
+  if(state.tab === 'aging' && state.openAgingParty !== null) return function(){ state.openAgingParty = null; render(); };
+  if(state.tab === 'a7') return closeA7;
+  if(state.tab === 'a4') return closeA4;
+  if(state.tab === 'createExcel') return closeCreateExcel;
+  if(state.tab !== 'scan' || navStack.some(function(t){ return t !== state.tab; })) return function(){
+    let previous = 'scan';
+    while(navStack.length){ const t = navStack.pop(); if(t !== state.tab){ previous = t; break; } }
+    setTab(previous, true);
+  };
+  return null;
+}
+window.handleNativeBack = function(){
+  const step = navStep();
+  if(!step) return false;
+  step();
+  scheduleNavSync();
+  return true;
 };
+window.navBack = function(){ window.handleNativeBack(); };
+// Direct back: close everything and return to Scan.
+window.navHome = function(){
+  if(state._confirmRequest) resolveAppConfirm(false);
+  if(window.FHLTools) window.FHLTools.close();
+  const report = document.getElementById('reportWorkspaceModal');
+  if(report && report.classList.contains('show')){
+    const unsaved = state.reportDirty;
+    closeReportWorkspace();
+    if(unsaved) return; // it is asking whether to save: leave that question on screen
+  }
+  closeAllTransientOverlays();
+  closeNotificationCenter();
+  state._modalReopen = null;
+  state.selectedBrand = null; state.expandedSL = null; state.openAgingParty = null; state.openReportIndex = null;
+  navStack.length = 0;
+  setTab('scan', true);
+  render();
+  window.scrollTo(0, 0);
+  scheduleNavSync();
+};
+function syncNavUI(){
+  if(!state.user) navStack.length = 0;
+  const can = !!state.user && !!navStep();
+  document.body.classList.toggle('can-back', can);
+  // Browser and iOS back work on history entries: keep one in front while there is something to go back to.
+  if(can && !(history.state && history.state.fhlGuard)){ try{ history.pushState({fhlGuard:true}, '', location.href); }catch(e){} }
+}
+let navSyncQueued = false;
+function scheduleNavSync(){
+  if(navSyncQueued) return;
+  navSyncQueued = true;
+  requestAnimationFrame(function(){ navSyncQueued = false; syncNavUI(); });
+}
+new MutationObserver(scheduleNavSync).observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['class','style']});
+window.addEventListener("popstate", function(){ window.handleNativeBack(); scheduleNavSync(); });
 document.addEventListener('backbutton', function(e){
   e.preventDefault();
   if(window.handleNativeBack) window.handleNativeBack();
@@ -14314,7 +14383,7 @@ function showStartupRecovery(error){
   var card = 'background:var(--panel,#1B1F2C);border:1px solid var(--border,#262B3B);border-radius:14px;padding:12px;margin:0 0 8px;';
   var inp = 'width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--border2,#333A4F);background:var(--bg-surface,#0B0D14);color:inherit;font-size:15px;margin:0 0 8px;';
   var muted = 'color:var(--muted,#9aa3b8);font-size:12px;';
-  function top(title){ return '<div style="position:sticky;top:0;z-index:2;background:var(--bg-surface,#0B0D14);backdrop-filter:blur(40px) saturate(170%);-webkit-backdrop-filter:blur(40px) saturate(170%);padding:14px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border,#262B3B);"><button class="btn btn-ghost btn-sm" onclick="FHLTools.back()">‹ Back</button><div style="font-weight:700;font-size:17px;flex:1;">'+H(title)+'</div></div><div style="padding:12px 16px;">'; }
+  function top(title){ return '<div style="position:sticky;top:0;z-index:2;background:var(--bg-surface,#0B0D14);backdrop-filter:blur(40px) saturate(170%);-webkit-backdrop-filter:blur(40px) saturate(170%);padding:14px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border,#262B3B);"><button class="btn btn-ghost btn-sm" onclick="FHLTools.back()">‹ Back</button><div style="font-weight:700;font-size:17px;flex:1;">'+H(title)+'</div><button class="btn btn-ghost btn-sm" onclick="navHome()" aria-label="Home">⌂ Home</button></div><div style="padding:12px 16px;">'; }
   function btn(label, js, cls){ return '<button class="btn '+(cls||'btn-accent')+'" style="width:100%;margin:4px 0;" onclick="'+js+'">'+label+'</button>'; }
   function rowItem(r, extra){ return '<div style="'+card+'cursor:pointer;" onclick="FHLTools.openRow(\''+H(String(r.Barcode).replace(/'/g,''))+'\')"><div style="font-weight:600;font-size:14px;">'+H(r.Description||r.Product||'')+'</div><div style="'+muted+'">'+H(r.Barcode||'')+' · '+H(partyLabel(r))+'</div>'+(extra||'')+'</div>'; }
 
@@ -14857,11 +14926,11 @@ function showStartupRecovery(error){
     close: function(){ stack = []; var o = document.getElementById('fhlToolsOverlay'); if(o) o.style.display = 'none'; },
     back: function(){
       if(stack.length){ var st = stack.pop(); view = st.view; ctx = st.ctx; render(); return; }
-      if(view==='home' || ctx.direct) this.close(); else { view = 'home'; render(); } },
+      if(view==='home' || ctx.direct){ var from = ctx.from; this.close(); if(from) from(); } else { view = 'home'; render(); } },
     openInScan: function(code){ stack = []; this.close(); try{ setTab('scan'); lookupBarcode(code); }catch(e){} },
     openReport: function(v){ if(typeof isStaffOrAdmin==='function' && !(isStaffOrAdmin() || isPromoterUser()) ) return; if(isPromoterUser() && !/^(supplier|dayday|movers)$/.test(v)) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
     exportSupplier: exportSupplier, exportSupp: exportSupp, exportDay: exportDay, exportMovers: exportMovers, exportBrand: exportBrand, _supText: supText,
-    openDirect: function(v){ if(!isAdm()) return; try{ closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true}; el().style.display = 'block'; render(); el().scrollTop = 0; },
+    openDirect: function(v){ if(!isAdm()) return; var from = null; try{ from = settingsWindowReopener(); closeActionModal(); }catch(e){} stack = []; view = v; ctx = {direct:true, from:from}; el().style.display = 'block'; render(); el().scrollTop = 0; },
     go: function(v){ if(/^(users|audit|devices|sales|approval|sync)$/.test(v) && !isAdm()) return; view = v; render(); el().scrollTop = 0; },
     set: function(k, v, keepFocus){ ctx[k] = v; if(keepFocus){ var o = el(), a = document.activeElement, pos = a && a.selectionStart; render(); var i = o.querySelector('input'); if(i){ i.focus(); try{ i.setSelectionRange(pos,pos); }catch(e){} } } else render(); },
     setLimit: function(v){ var n = parseFloat(v); if(!isNaN(n)) localStorage.setItem('fhl-low-stock-limit', String(n)); render(); },
