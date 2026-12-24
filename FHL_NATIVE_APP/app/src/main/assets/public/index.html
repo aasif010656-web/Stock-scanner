@@ -8653,39 +8653,81 @@ function setWpText(v){
   applyTheme(state.theme);
   if(typeof render === 'function') render();
 }
+// The wallpaper lives in IndexedDB. localStorage (about 5 MB) is often already full of stock caches, and a
+// write that does not fit is dropped silently there, so the picture was gone after reopening the app.
+function wpDbRun(mode, fn){
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('fhl-wallpaper', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('kv');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      try{
+        const tx = db.transaction('kv', mode);
+        const req = fn(tx.objectStore('kv'));
+        tx.oncomplete = () => { db.close(); resolve(req.result); };
+        tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
+      }catch(e){ db.close(); reject(e); }
+    };
+  });
+}
+function forgetLocalWallpaper(){
+  ['app-wallpaper','app-wallpaper-accent','app-wallpaper-lum'].forEach(k => { try{ localStorage.removeItem(k); }catch(e){} });
+}
+async function saveWallpaper(rec){
+  try{
+    await wpDbRun('readwrite', store => store.put(rec, 'current'));
+    forgetLocalWallpaper();
+    try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); }catch(e){}
+    return true;
+  }catch(err){
+    // No IndexedDB: use localStorage and check that the write really landed.
+    try{
+      localStorage.setItem('app-wallpaper', rec.data);
+      localStorage.setItem('app-wallpaper-accent', rec.accent);
+      localStorage.setItem('app-wallpaper-lum', String(rec.lum));
+      return localStorage.getItem('app-wallpaper') === rec.data;
+    }catch(e){ return false; }
+  }
+}
+async function restoreWallpaper(){
+  // A wallpaper saved by an older version is still in localStorage: move it across.
+  if(state.wallpaper){ await saveWallpaper({ data: state.wallpaper, accent: state.wallpaperAccent, lum: state.wallpaperLum }); return; }
+  let rec = null;
+  try{ rec = await wpDbRun('readonly', store => store.get('current')); }catch(e){ return; }
+  if(!rec || !rec.data || state.wallpaper) return;
+  state.wallpaper = rec.data; state.wallpaperAccent = rec.accent || ''; state.wallpaperLum = rec.lum || 0;
+  applyTheme(state.theme);
+}
 function handleWallpaperUpload(input){
   const file = input && input.files && input.files[0];
   if(!file) return;
   const url = URL.createObjectURL(file);
   const img = new Image();
-  img.onload = () => {
-    let data = '', accent = wallpaperAccentFrom(img), lum = wallpaperLumFrom(img);
+  img.onload = async () => {
+    const accent = wallpaperAccentFrom(img) || '', lum = wallpaperLumFrom(img);
     const tries = [[1280,0.82],[960,0.72],[720,0.65]];
-    for(let k=0;k<tries.length;k++){
+    let data = '', saved = false;
+    for(let k=0; k<tries.length && !saved; k++){
       const max = tries[k][0], sc = Math.min(1, max / Math.max(img.width, img.height));
       const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width*sc)); c.height = Math.max(1, Math.round(img.height*sc));
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       data = c.toDataURL('image/jpeg', tries[k][1]);
-      try{
-        localStorage.setItem('app-wallpaper', data);
-        if(accent) localStorage.setItem('app-wallpaper-accent', accent); else localStorage.removeItem('app-wallpaper-accent');
-        localStorage.setItem('app-wallpaper-lum', String(lum));
-        break;
-      }catch(e){ data = ''; }
+      saved = await saveWallpaper({ data, accent, lum });
     }
     URL.revokeObjectURL(url);
     input.value = '';
-    if(!data){ showToast('Wallpaper too large to save', true); return; }
-    state.wallpaper = data; state.wallpaperAccent = accent || ''; state.wallpaperLum = lum;
+    state.wallpaper = data; state.wallpaperAccent = accent; state.wallpaperLum = lum;
     applyTheme(state.theme);
-    showToast('✓ Wallpaper set');
+    showToast(saved ? '✓ Wallpaper set' : 'Wallpaper shown, but this phone could not save it', !saved);
   };
   img.onerror = () => { URL.revokeObjectURL(url); showToast('Could not read that image', true); };
   img.src = url;
 }
 function clearWallpaper(){
   state.wallpaper = ''; state.wallpaperAccent = '';
-  try{ localStorage.removeItem('app-wallpaper'); localStorage.removeItem('app-wallpaper-accent'); }catch(e){}
+  forgetLocalWallpaper();
+  wpDbRun('readwrite', store => store.delete('current')).catch(() => {});
   applyTheme(state.theme);
   showToast('Wallpaper removed');
 }
@@ -14226,6 +14268,7 @@ function showStartupRecovery(error){
 
     const savedTheme = localStorage.getItem('app-theme');
     applyTheme(savedTheme || state.theme);
+    restoreWallpaper(); // not awaited: startup must not wait for IndexedDB
     if(state.user && state.user.username === 'Asif') state.operatorName = 'Asif';
     initFirebase();
     render();
