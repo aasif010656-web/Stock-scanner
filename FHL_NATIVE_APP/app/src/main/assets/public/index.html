@@ -5564,6 +5564,7 @@ function priceForRow(row, fallback){
     if(normalized && !keys.includes(normalized)) keys.push(normalized);
     if(raw && !keys.includes(raw)) keys.push(raw);
   };
+  addKey(row && row._priceBarcode);
   addKey(row && row.Barcode);
   addKey(row && row.Product);
   for(const key of keys){
@@ -5657,12 +5658,47 @@ function getAllRows(){
   const activeKeys = getAuthoritativeBrandsRowKeys();
   if(!activeKeys) return rows;
   const unique = new Map();
+  const carried = new Map();   // extra barcodes of every copy of an item, shown or not
   rows.forEach(function(row){
     const key = normalizedOverrideBarcode(row && row.Barcode);
-    if(!key || !activeKeys.has(key) || unique.has(key)) return;
-    unique.set(key, row);
+    if(!key || !activeKeys.has(key)) return;
+    if(Array.isArray(row._extraBarcodes) && row._extraBarcodes.length) carried.set(key, (carried.get(key) || []).concat(row._extraBarcodes));
+    if(!unique.has(key)) unique.set(key, row);
   });
-  return Array.from(unique.values());
+  return attachExtraBarcodes(unique, carried);
+}
+// An import can add a new barcode to an existing item. The saved copy that holds it
+// may not be the copy that is shown (built-in catalogue row), so move the barcode
+// over, and count the stock of every barcode that has no row of its own.
+function attachExtraBarcodes(unique, carried){
+  const counted = new Set(unique.keys());
+  const out = [];
+  unique.forEach(function(row, key){
+    if(!carried.has(key)){ out.push(row); return; }
+    const extras = (row._extraBarcodes || []).slice();
+    const known = new Set([key].concat(extras.map(normalizedOverrideBarcode)));
+    carried.get(key).forEach(function(b){
+      const k = normalizedOverrideBarcode(b);
+      if(k && !known.has(k) && !unique.has(k)){ known.add(k); extras.push(b); }
+    });
+    const stockBarcodes = extras.filter(function(b){
+      const k = normalizedOverrideBarcode(b);
+      if(!k || counted.has(k)) return false;
+      counted.add(k);
+      return true;
+    });
+    let view = Object.assign({}, row, {_extraBarcodes: extras, _stockBarcodes: stockBarcodes, _priceBarcode: ''});
+    // Old barcode is empty and a newer one has the stock: take price and cost from that one.
+    if(!(qtyForBarcode(row.Barcode, row, true) > 0)){
+      const live = stockBarcodes.find(function(b){ return qtyForBarcode(b, row, false) > 0; });
+      if(live){
+        view = Object.assign(view, productFieldOverrides[normalizedOverrideBarcode(live)] || {});
+        view._priceBarcode = live;
+      }
+    }
+    out.push(view);
+  });
+  return out;
 }
 
 // Read-only bridge for the website AI search panel. It searches the same cached
@@ -7782,12 +7818,14 @@ function qtyForBarcode(barcode, row, isPrimary){
   if(barcode && stockOverrides.hasOwnProperty(barcode)) return Number(stockOverrides[barcode]) || 0;
   return isPrimary ? (parseFloat(row && row["Stock Qty"]) || 0) : 0;
 }
-// Stock of the extra barcodes of a merged item (only items merged by the "Merge same item" tool add them up).
+// Stock of an item's extra barcodes: all of them for "Merge same item" items, otherwise
+// the ones that have no row of their own (see attachExtraBarcodes).
 function mergedExtrasQty(row){
-  if(!row || !row._sumExtras || !Array.isArray(row._extraBarcodes)) return 0;
+  const list = row && (row._sumExtras ? row._extraBarcodes : row._stockBarcodes);
+  if(!Array.isArray(list)) return 0;
   const own = normalizedOverrideBarcode(row.Barcode);
   const seen = {};
-  return row._extraBarcodes.reduce(function(total, b){
+  return list.reduce(function(total, b){
     const k = normalizedOverrideBarcode(b);
     if(!k || k === own || seen[k]) return total;
     seen[k] = 1;
@@ -7905,9 +7943,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.4';
-const UPDATE_CHECK_VERSION = '6.8.4';
-const APP_BUILD = '239';
+const APP_VERSION = '6.8.5';
+const UPDATE_CHECK_VERSION = '6.8.5';
+const APP_BUILD = '240';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -9810,6 +9848,8 @@ async function saveEditProduct(sl){
   if(!f.brand.trim()){ showToast('Brand is required', true); return; }
   const normBarcode = normalizeBarcode13(f.barcode.trim());
   const normExtraBcs = (f.extraBarcodes || '').split(',').map(b=>normalizeBarcode13(b.trim())).filter(b => b && b !== normBarcode);
+  // The form shows the item's total stock; extra barcodes keep their own share.
+  const extrasQty = mergedExtrasQty(getAllRows().find(x=>x.SL===sl));
   // Find in customProducts first (user-added)
   let idx = customProducts.findIndex(x=>x.SL===sl);
   if(idx >= 0){
@@ -9836,7 +9876,7 @@ async function saveEditProduct(sl){
       deletedKeys.stockOverrides.add(oldBarcode);
     }
     let newQty = parseFloat(f.stockQty);
-    if(!isNaN(newQty) && old._sumExtras) newQty = newQty - mergedExtrasQty(old);
+    if(!isNaN(newQty)) newQty = newQty - extrasQty;
     if(!isNaN(newQty) && newQty >= 0){
       const oldQty = qtyForBarcode(old.Barcode, old, true);
       recordStockMovement(normBarcode, oldQty, newQty);
@@ -9886,7 +9926,7 @@ async function saveEditProduct(sl){
       r._hidden = true;
       customProducts.push(newRow);
     }
-    const newQty = parseFloat(f.stockQty);
+    const newQty = parseFloat(f.stockQty) - extrasQty;
     if(!isNaN(newQty) && newQty >= 0){
       const oldQty = effectiveQty(r);
       recordStockMovement(normBarcode, oldQty, newQty);
@@ -11539,7 +11579,7 @@ function renderScan(){
       html += '<div class="card">';
       html += '<div class="product-title">' + esc(r.Description) + '</div>';
       if(stockSummaryRowVisible(r)) html += '<div style="margin:10px 0 12px;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,rgba(59,130,246,.18),rgba(59,130,246,.07));border:1px solid rgba(96,165,250,.55);display:flex;align-items:center;justify-content:space-between;gap:10px;"><span style="font-size:13px;font-weight:700;color:var(--muted);">STOCK QTY</span><strong style="font-size:24px;line-height:1;color:var(--text);">' + fmtInt(qty) + '</strong></div>';
-      const scanBarcodesP = r._mergedBarcodes && r._mergedBarcodes.length > 1 ? r._mergedBarcodes : (r.Barcode ? [r.Barcode] : []);
+      const scanBarcodesP = allBarcodesOf(r);
       html += '<div class="detail-grid">';
       if(scanBarcodesP.length > 1){
         html += '<div style="grid-column:1/-1;"><div class="detail-label">Barcodes (' + scanBarcodesP.length + ')</div><div class="detail-value">' + scanBarcodesP.map(b=>esc(b)).join(' &nbsp;') + '</div></div>';
@@ -11579,7 +11619,7 @@ function renderScan(){
     html += '</div>';
     html += '<div class="detail-grid">';
     // Show all barcodes in scan result (including merged ones)
-    const scanBarcodes = r._mergedBarcodes && r._mergedBarcodes.length > 1 ? r._mergedBarcodes : (r.Barcode ? [r.Barcode] : []);
+    const scanBarcodes = allBarcodesOf(r);
     if(scanBarcodes.length > 1){
       html += '<div style="grid-column:1/-1;"><div class="detail-label">Barcodes (' + scanBarcodes.length + ')</div><div class="detail-value">' + scanBarcodes.map(b=>'<span class="detail-value-clickable" onclick="openBarcodeModal(\'' + esc(b).replace(/'/g,"\\'") + '\')">🔳 ' + esc(b) + '</span>').join(' &nbsp;') + '</div></div>';
     } else if(r.Barcode){
