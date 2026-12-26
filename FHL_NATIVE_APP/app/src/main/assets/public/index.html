@@ -5564,7 +5564,6 @@ function priceForRow(row, fallback){
     if(normalized && !keys.includes(normalized)) keys.push(normalized);
     if(raw && !keys.includes(raw)) keys.push(raw);
   };
-  addKey(row && row._priceBarcode);
   addKey(row && row.Barcode);
   addKey(row && row.Product);
   for(const key of keys){
@@ -5620,11 +5619,15 @@ function updateImportedProductFields(barcode, sourceRow, existingRow){
   const incomingSaleDate = pick(sourceRow, ['Sale Date','sale date']);
   const incomingWac = String(pick(sourceRow, ['WAC','wac']) || '').replace(/[^0-9.\-]/g, '');
   const wacOk = incomingWac !== '' && Number.isFinite(parseFloat(incomingWac));
-  if(!incomingSaleDate && !wacOk) return false;
+  const incomingDesc = String(pick(sourceRow, ['Description','description']) || '').trim();
+  const secondBarcode = !!existingRow && (!!existingRow._splitRow || normalizedOverrideBarcode(existingRow.Barcode) !== key);
+  const saveName = secondBarcode && !!incomingDesc;
+  if(!incomingSaleDate && !wacOk && !saveName) return false;
   const current = Object.assign({}, existingRow || {}, productFieldOverrides[key] || {});
   const next = Object.assign({}, productFieldOverrides[key] || {});
   // WAC (cost) always follows the latest workbook so Stock Value matches Excel.
   if(wacOk) next.WAC = incomingWac;
+  if(saveName) next.Description = incomingDesc;
   if(incomingSaleDate){
     const currentTime = importedDateMillis(current['Sale Date']);
     const incomingTime = importedDateMillis(incomingSaleDate);
@@ -5665,38 +5668,49 @@ function getAllRows(){
     if(Array.isArray(row._extraBarcodes) && row._extraBarcodes.length) carried.set(key, (carried.get(key) || []).concat(row._extraBarcodes));
     if(!unique.has(key)) unique.set(key, row);
   });
-  return attachExtraBarcodes(unique, carried);
+  return groupBarcodesByStock(unique, carried, activeKeys);
 }
-// An import can add a new barcode to an existing item. The saved copy that holds it
-// may not be the copy that is shown (built-in catalogue row), so move the barcode
-// over, and count the stock of every barcode that has no row of its own.
-function attachExtraBarcodes(unique, carried){
-  const counted = new Set(unique.keys());
-  const out = [];
+// One item can have several barcodes. Barcodes with the same name, price and stock are
+// the same pieces listed twice: one entry, stock counted once (100 + 100 = 100).
+// Anything different (another stock, colour or price) stays a separate entry.
+function groupBarcodesByStock(unique, carried, activeKeys){
+  const groups = new Map();
+  const taken = new Set(unique.keys());
+  const add = function(groupKey, unit){
+    if(!groups.has(groupKey)) groups.set(groupKey, []);
+    groups.get(groupKey).push(unit);
+  };
+  const groupOf = function(row, key, qty){
+    const code = String(row.Product || '').trim();
+    if(!code) return 'bc|' + key;
+    const name = String(row.Description || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    return [code, name, qty, Number(priceForRow(row, '')) || 0].join('|');
+  };
   unique.forEach(function(row, key){
-    if(!carried.has(key)){ out.push(row); return; }
-    const extras = (row._extraBarcodes || []).slice();
-    const known = new Set([key].concat(extras.map(normalizedOverrideBarcode)));
-    carried.get(key).forEach(function(b){
-      const k = normalizedOverrideBarcode(b);
-      if(k && !known.has(k) && !unique.has(k)){ known.add(k); extras.push(b); }
+    const qty = qtyForBarcode(row.Barcode, row, true);
+    const ownGroup = groupOf(row, key, qty);
+    add(ownGroup, {row: row, barcode: row.Barcode, qty: qty, own: true});
+    (row._extraBarcodes || []).concat(carried.get(key) || []).forEach(function(barcode){
+      const k = normalizedOverrideBarcode(barcode);
+      if(!k || taken.has(k)) return;
+      taken.add(k);
+      const extraQty = qtyForBarcode(barcode, row, false);
+      const split = Object.assign({}, row, {SL: row.SL + '~' + k, Barcode: barcode, 'Stock Qty': String(extraQty), _extraBarcodes: [], _splitRow: true}, productFieldOverrides[k] || {});
+      // No stock of its own (added by hand, or zeroed by "Merge same item"): just another barcode of this item.
+      const alias = !activeKeys.has(k) || (row._sumExtras === false && extraQty === 0);
+      add(alias ? ownGroup : groupOf(split, k, extraQty), {row: split, barcode: barcode, qty: alias ? 0 : extraQty, own: false});
     });
-    const stockBarcodes = extras.filter(function(b){
-      const k = normalizedOverrideBarcode(b);
-      if(!k || counted.has(k)) return false;
-      counted.add(k);
-      return true;
-    });
-    let view = Object.assign({}, row, {_extraBarcodes: extras, _stockBarcodes: stockBarcodes, _priceBarcode: ''});
-    // Old barcode is empty and a newer one has the stock: take price and cost from that one.
-    if(!(qtyForBarcode(row.Barcode, row, true) > 0)){
-      const live = stockBarcodes.find(function(b){ return qtyForBarcode(b, row, false) > 0; });
-      if(live){
-        view = Object.assign(view, productFieldOverrides[normalizedOverrideBarcode(live)] || {});
-        view._priceBarcode = live;
-      }
-    }
-    out.push(view);
+  });
+  const out = [];
+  groups.forEach(function(units){
+    const main = units.find(function(u){ return u.own; }) || units[0];
+    if(units.length === 1 && !(main.row._extraBarcodes || []).length){ out.push(main.row); return; }
+    const others = units.filter(function(u){ return u !== main; });
+    out.push(Object.assign({}, main.row, {
+      _extraBarcodes: others.map(function(u){ return u.barcode; }),
+      _sumExtras: false,
+      _twinQty: others.reduce(function(total, u){ return total + u.qty; }, 0)
+    }));
   });
   return out;
 }
@@ -7818,14 +7832,12 @@ function qtyForBarcode(barcode, row, isPrimary){
   if(barcode && stockOverrides.hasOwnProperty(barcode)) return Number(stockOverrides[barcode]) || 0;
   return isPrimary ? (parseFloat(row && row["Stock Qty"]) || 0) : 0;
 }
-// Stock of an item's extra barcodes: all of them for "Merge same item" items, otherwise
-// the ones that have no row of their own (see attachExtraBarcodes).
+// Stock of the extra barcodes of a merged item (only items merged by the "Merge same item" tool add them up).
 function mergedExtrasQty(row){
-  const list = row && (row._sumExtras ? row._extraBarcodes : row._stockBarcodes);
-  if(!Array.isArray(list)) return 0;
+  if(!row || !row._sumExtras || !Array.isArray(row._extraBarcodes)) return 0;
   const own = normalizedOverrideBarcode(row.Barcode);
   const seen = {};
-  return list.reduce(function(total, b){
+  return row._extraBarcodes.reduce(function(total, b){
     const k = normalizedOverrideBarcode(b);
     if(!k || k === own || seen[k]) return total;
     seen[k] = 1;
@@ -9848,8 +9860,14 @@ async function saveEditProduct(sl){
   if(!f.brand.trim()){ showToast('Brand is required', true); return; }
   const normBarcode = normalizeBarcode13(f.barcode.trim());
   const normExtraBcs = (f.extraBarcodes || '').split(',').map(b=>normalizeBarcode13(b.trim())).filter(b => b && b !== normBarcode);
-  // The form shows the item's total stock; extra barcodes keep their own share.
-  const extrasQty = mergedExtrasQty(getAllRows().find(x=>x.SL===sl));
+  const shown = getAllRows().find(x=>x.SL===sl);
+  const shownExtras = (shown && shown._extraBarcodes) || [];
+  const extrasQty = mergedExtrasQty(shown);
+  // Barcodes with the same stock are the same pieces: a stock edit applies to all of them.
+  const twins = shown ? shownExtras.filter(b => stockOverrides[normalizedOverrideBarcode(b)] !== undefined && qtyForBarcode(b, shown, false) === qtyForBarcode(shown.Barcode, shown, true)) : [];
+  // The form lists only the barcodes shown here; the item's other barcodes must not be lost.
+  const keepHidden = list => normExtraBcs.concat((list || []).map(normalizeBarcode13).filter(b => b !== normBarcode && !normExtraBcs.includes(b) && !shownExtras.map(normalizeBarcode13).includes(b)));
+  const applyToTwins = qty => twins.filter(b => normExtraBcs.includes(normalizeBarcode13(b))).forEach(b => setOverrideQtyClean(b, qty));
   // Find in customProducts first (user-added)
   let idx = customProducts.findIndex(x=>x.SL===sl);
   if(idx >= 0){
@@ -9857,7 +9875,7 @@ async function saveEditProduct(sl){
     const oldBarcode = old.Barcode;
     customProducts[idx] = Object.assign({}, old, {
       Barcode: normBarcode,
-      _extraBarcodes: normExtraBcs,
+      _extraBarcodes: keepHidden(old._extraBarcodes),
       Description: f.description.trim(),
       Brand: f.brand.trim(),
       Product: f.code.trim(),
@@ -9882,6 +9900,7 @@ async function saveEditProduct(sl){
       recordStockMovement(normBarcode, oldQty, newQty);
       recordBrandsStockAddition(Object.assign({}, old, {Barcode:normBarcode, Description:f.description.trim(), Brand:f.brand.trim()}), oldQty, newQty);
       stockOverrides[normBarcode] = newQty;
+      applyToTwins(newQty);
     }
     // Optimistic: update UI immediately, sync in background
     rebuildIndex();
@@ -9897,13 +9916,13 @@ async function saveEditProduct(sl){
     // Built-in product: only stock override can be saved (data is read-only)
     // But we allow editing via stockOverlay for qty, and we store edits as a custom overlay
 
-    const r = ALL_ROWS.find(x=>x.SL===sl);
+    const r = ALL_ROWS.find(x=>x.SL===sl) || (shown && shown._splitRow ? shown : null);
     if(!r){ showToast('Product not found', true); return; }
     // Create a custom product copy that overrides the built-in
     const newRow = Object.assign({}, r, {
       SL: 'EDIT-' + sl,
       Barcode: normBarcode,
-      _extraBarcodes: normExtraBcs,
+      _extraBarcodes: keepHidden(r._extraBarcodes),
       Description: f.description.trim(),
       Brand: f.brand.trim(),
       Product: f.code.trim(),
@@ -9915,6 +9934,7 @@ async function saveEditProduct(sl){
       'GRN Date': f.grnDate.trim(),
       'Sale Date': f.saleDate.trim()
     });
+    delete newRow._splitRow; delete newRow._twinQty;
     // Update built-in product directly if possible, or use custom overlay
     if(sl.startsWith('CUSTOM-') || sl.startsWith('EDIT-')){
       // Already a custom/edited product, update it in place
@@ -9932,6 +9952,7 @@ async function saveEditProduct(sl){
       recordStockMovement(normBarcode, oldQty, newQty);
       recordBrandsStockAddition(Object.assign({}, r, {Barcode:normBarcode, Description:f.description.trim(), Brand:f.brand.trim()}), oldQty, newQty);
       stockOverrides[normBarcode] = newQty;
+      applyToTwins(newQty);
     }
     // Optimistic: update UI immediately, sync in background
     rebuildIndex();
@@ -11100,6 +11121,7 @@ async function handleLocalImportExcel(fileInput){
             autoMergeTarget._extraBarcodes.push(barcode);
             try{ localStorage.setItem('custom-products-cache', JSON.stringify(customProducts)); localStorage.setItem('extra-barcodes-cache', JSON.stringify(customProducts.map(p=>({SL:p.SL,barcodes:p._extraBarcodes||[]})))); }catch(e){}
           }
+          updateImportedProductFields(barcode, r, autoMergeTarget);
           // Also index this barcode to the same product
           BARCODE_INDEX.set(barcode, [autoMergeTarget]);
           if(qty !== null){ setOverrideQtyClean(barcode, qty); latestUpdatedRows++; latestUpdatedQtyTotal += qty; latestUpdatedValueTotal += latestRowValue; }
@@ -11212,6 +11234,20 @@ async function deleteProduct(sl){
     return;
   }
   if(!(await appConfirm('Delete this product? This cannot be undone.', 'Delete Product'))) return;
+  // A second barcode shown as its own entry: remove only that barcode.
+  if(String(sl).includes('~')){
+    const key = String(sl).split('~').pop();
+    customProducts.forEach(p => { if(p._extraBarcodes) p._extraBarcodes = p._extraBarcodes.filter(b => normalizedOverrideBarcode(b) !== key); });
+    Object.keys(stockOverrides).filter(k => normalizedOverrideBarcode(k) === key).forEach(k => { delete stockOverrides[k]; deletedKeys.stockOverrides.add(k); });
+    rebuildIndex();
+    addAuditLog('Product Deleted', 'Deleted barcode ' + key);
+    showToast("✓ Product deleted");
+    state.expandedSL = null;
+    render();
+    saveCustomProducts().catch(()=>{ showToast("Sync failed — check internet", true); });
+    saveStockOverrides().catch(()=>{});
+    return;
+  }
   // Check if it's a custom product
   const cidx = customProducts.findIndex(x=>x.SL===sl);
   if(cidx >= 0){
@@ -11472,7 +11508,8 @@ function getDashboardAnalytics(){
   // party-filtered and therefore continue using their visible rows only.
   const authoritativeAdminSnapshot = !isPromoterUser() && brandsCloudState && brandsCloudState.loaded && Object.keys(stockOverrides || {}).length > 0;
   const authoritativeTotalQty = authoritativeAdminSnapshot ? Object.keys(stockOverrides).reduce(function(sum, key){ return sum + (Number(stockOverrides[key]) || 0); }, 0) : null;
-  const totalQty = authoritativeTotalQty == null ? stockRows.reduce((sum,item) => sum + item.qty, 0) : authoritativeTotalQty;
+  const twinQty = stockRows.reduce((sum,item) => sum + (Number(item.row._twinQty) || 0), 0);
+  const totalQty = authoritativeTotalQty == null ? stockRows.reduce((sum,item) => sum + item.qty, 0) : authoritativeTotalQty - twinQty;
   const valueFor = item => { const unit = Number(String(item.row.WAC || item.row.Price || item.row['Selling Price'] || 0).replace(/,/g,'')) || 0; return item.qty * unit; };
   const calculatedStockValue = stockRows.reduce((sum,item) => sum + valueFor(item), 0);
   // The workbook's stock value is authoritative for the active Brands
