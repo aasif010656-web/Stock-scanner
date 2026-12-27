@@ -2,10 +2,6 @@ name: Full Native Signed Test APK (Artifact Only)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [full-native]
-    paths:
-      - '.github/workflows/full-native-signed-test-apk.yml'
 
 permissions:
   contents: read
