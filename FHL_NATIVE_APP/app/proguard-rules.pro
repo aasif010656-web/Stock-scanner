@@ -1,5 +1,4 @@
-# ProGuard rules for FHL ELECTRONICS
--keep class com.abdulasif.pdtstockscanner.** { *; }
--keepclassmembers class com.abdulasif.pdtstockscanner.** {
-    @android.webkit.JavascriptInterface <methods>;
-}
+# ProGuard rules for FHL ELECTRONICS (Full Native Kotlin + Jetpack Compose)
+-keep class com.abdulasif.pdtstockscanner.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
