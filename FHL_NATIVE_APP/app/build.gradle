@@ -76,9 +76,7 @@ android {
         }
         release {
             minifyEnabled false
-            if (System.getenv('ANDROID_KEYSTORE_PATH')) {
-                signingConfig signingConfigs.release
-            }
+            signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -104,6 +102,22 @@ android {
     packaging {
         resources {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def needsRelease = graph.allTasks.any { it.name.toLowerCase().contains('release') && (it.name.toLowerCase().contains('assemble') || it.name.toLowerCase().contains('bundle') || it.name.toLowerCase().contains('package')) }
+    if (needsRelease) {
+        def ksPath = System.getenv('ANDROID_KEYSTORE_PATH')
+        def ksPass = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+        def ksAlias = System.getenv('ANDROID_KEY_ALIAS')
+        def keyPass = System.getenv('ANDROID_KEY_PASSWORD')
+        if (!ksPath || !file(ksPath).exists() || !ksPass || !keyPass || !ksAlias) {
+            throw new GradleException('Release APK MUST be signed with the original keystore via GitHub Actions secrets (ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD).')
+        }
+        if (ksAlias != 'pdt_key') {
+            throw new GradleException('Release APK MUST use keystore alias pdt_key (refusing unexpected alias).')
         }
     }
 }

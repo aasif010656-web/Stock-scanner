@@ -62,6 +62,10 @@ jobs:
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/fhl-release.keystore"
           test -s "$RUNNER_TEMP/fhl-release.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/fhl-release.keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias pdt_key >/dev/null || {
+            echo "::error::Decoded keystore does not contain alias pdt_key or password is invalid."
+            exit 1
+          }
 
       - name: Read app version
         id: app_version
@@ -96,11 +100,13 @@ jobs:
           APK="FHL_NATIVE_APP/app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/34.0.0/apksigner"
-          "$APKSIGNER" verify --print-certs "$APK" | grep -v "Android Debug" || {
-            echo "::error::Release APK appears unsigned or debug-signed!"
-            exit 1
-          }
           "$APKSIGNER" verify "$APK"
+          CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "Android Debug"; then
+            echo "::error::Release APK is debug-signed! Refusing to upload or publish."
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -136,3 +142,7 @@ jobs:
           RELEASE_TAG: v${{ steps.app_version.outputs.version }}-native-build-${{ github.run_number }}
           RELEASE_DOWNLOAD_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/v${{ steps.app_version.outputs.version }}-native-build-${{ github.run_number }}/app-release.apk
         run: node .github/scripts/update-supabase-release.mjs
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fhl-release.keystore"
