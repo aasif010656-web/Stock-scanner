@@ -18,3 +18,13 @@ FHL_NATIVE_APP/ios/App/Podfile.lock
 # Operating-system and editor files.
 .DS_Store
 Thumbs.db
+
+# Secrets must never be committed
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceAccount*.json
+google-services.json
+GoogleService-Info.plist
+*.pem

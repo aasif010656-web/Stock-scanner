@@ -2,6 +2,8 @@ package com.abdulasif.pdtstockscanner;
 
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.webkit.WebResourceRequest;
+import android.content.ActivityNotFoundException;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -121,7 +123,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setAllowContentAccess(true);
         settings.setAllowFileAccessFromFileURLs(true);
         settings.setAllowUniversalAccessFromFileURLs(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
@@ -146,7 +148,24 @@ public class MainActivity extends AppCompatActivity {
                     || type == WebView.HitTestResult.GEO_TYPE;
             return !editable;
         });
-        webView.setWebViewClient(new WebViewClient());
+        // The JavaScript bridges must only ever be reachable by the bundled page, so every
+        // other address opens outside the app (browser, WhatsApp, ...).
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (!request.isForMainFrame()) return false;
+                Uri uri = request.getUrl();
+                if (uri.toString().startsWith("file:///android_asset/")) return false;
+                String scheme = String.valueOf(uri.getScheme()).toLowerCase();
+                if (scheme.equals("https") || scheme.equals("http") || scheme.equals("whatsapp")
+                        || scheme.equals("tel") || scheme.equals("mailto")) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    } catch (ActivityNotFoundException ignored) {}
+                }
+                return true;
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             // No grey "play" poster while the start-up video loads.
             @Override

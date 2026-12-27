@@ -5417,6 +5417,9 @@ function showLogDetails(id) {
 }
 
 function esc(s){ return String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// A value placed inside a quoted JS string in an inline handler (onclick="f('...')").
+// esc() is not enough there: the HTML parser turns &#39; back into ' before the script runs.
+function jsq(v){ return String(v == null ? '' : v).replace(/[^A-Za-z0-9 _.,:\/-]/g, c => '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4)); }
 
 // Official Lucide-style SVG paths kept inline so Android WebView and the Firebase PWA
 // render the same complete icon system without adding an external runtime dependency.
@@ -7955,9 +7958,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.5';
-const UPDATE_CHECK_VERSION = '6.8.5';
-const APP_BUILD = '240';
+const APP_VERSION = '6.8.6';
+const UPDATE_CHECK_VERSION = '6.8.6';
+const APP_BUILD = '241';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8173,7 +8176,7 @@ function openThemePicker(){
   let html = '<div class="theme-picker-grid">';
   state.themes.forEach(t=>{
     const isActive = state.theme === t.id;
-    html += '<div class="theme-swatch' + (isActive ? ' active' : '') + '" onclick="selectTheme(\'' + t.id + '\')" style="background:' + t.bg + ';border-color:' + (isActive ? t.accent : 'rgba(255,255,255,0.1)') + ';">';
+    html += '<div class="theme-swatch' + (isActive ? ' active' : '') + '" onclick="selectTheme(\'' + jsq(t.id) + '\')" style="background:' + t.bg + ';border-color:' + (isActive ? t.accent : 'rgba(255,255,255,0.1)') + ';">';
     html += '<div class="theme-swatch-dots"><span style="background:' + t.accent + ';"></span><span style="background:' + t.panel + ';"></span></div>';
     html += '<div class="theme-swatch-name">' + esc(t.name) + '</div>';
     if(isActive) html += '<div class="theme-swatch-check">✓</div>';
@@ -8437,7 +8440,7 @@ async function openImportedPdf(id){
     try{ window.AndroidNative.openPdfInApp(String(record.base64), String(record.name || 'Imported PDF')); return; }catch(e){ console.warn('Native PDF viewer unavailable', e); }
   }
   const importer = String(record.importedBy || 'Staff/Admin');
-  const dataUrl = String(record.base64).indexOf('data:') === 0 ? String(record.base64) : 'data:' + (record.mimeType || 'application/pdf') + ';base64,' + String(record.base64);
+  const dataUrl = 'data:application/pdf;base64,' + String(record.base64).replace(/^data:[^,]*,/, '').replace(/[^A-Za-z0-9+\/=]/g, '');
   const title = esc(record.name || 'Imported PDF');
   openActionModal('<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;"><div style="min-width:0;"><div style="font-weight:800;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + title + '</div><div style="font-size:11px;color:var(--muted);margin-top:3px;">PDF preview · Imported by ' + esc(importer) + '</div></div><button class="btn btn-ghost btn-sm" onclick="closeActionModal()">Close</button></div><iframe title="' + title + '" src="' + dataUrl + '#view=FitH" style="width:100%;height:68vh;border:1px solid var(--border);border-radius:12px;background:#fff;"></iframe>');
 }
@@ -8518,7 +8521,7 @@ async function savePasswordModal(){
   const username = state._passwordEditUser;
   const input = document.getElementById('passwordModalInput');
   const newPass = input ? input.value : '';
-  if(!newPass){ showToast('Enter a new password', true); return; }
+  if(newPass.trim().length < 4){ showToast('Password needs at least 4 characters', true); return; }
   state.appUsers[username] = hashPassword(newPass);
   addAuditLog('Password Changed', 'Changed password for user ' + username);
   closeActionModal();
@@ -8673,6 +8676,7 @@ function saveContactAdminLink(){
 function openContactAdminLink(){
   const value = String(state.contactAdminLink||'').trim();
   if(!value) return;
+  if(!/^https?:\/\//i.test(value)){ showToast('That link is not a web link', true); return; }
   const w = window.open(value, '_blank');
   if(!w) window.location.href = value;
 }
@@ -8950,7 +8954,7 @@ function openWebsiteNotificationCenter(){
   visible.forEach(function(note){ note.read = true; });
   saveWebsiteNotifications(); updateWebsiteNotificationBadge();
   const list = visible.length ? visible.map(function(note){
-    const action = note.tab ? ' onclick="openWebsiteNotificationItem(\'' + esc(note.id) + '\')"' : '';
+    const action = note.tab ? ' onclick="openWebsiteNotificationItem(\'' + jsq(note.id) + '\')"' : '';
     return '<div class="notification-item' + (note.read ? '' : ' unread') + '"' + action + '>' +
       '<div class="notification-item-title">' + esc(note.title) + '</div>' +
       '<div class="notification-item-body">' + esc(note.body) + '</div>' +
@@ -10286,23 +10290,34 @@ async function secureAllPasswords(){
   showToast(userCloudSynced ? '✓ Passwords secured' : 'Secured locally; cloud sync queued.', !userCloudSynced);
 }
 
+// Slows down password guessing on this device. It cannot stop someone who calls the database directly.
+const LOGIN_MAX_FAILS = 5, LOGIN_LOCK_MS = 60000;
+function loginGuard(){ try{ return JSON.parse(localStorage.getItem('fhl_login_guard') || '{}') || {}; }catch(e){ return {}; } }
+function loginWaitSeconds(){ return Math.max(0, Math.ceil((Number(loginGuard().until || 0) - Date.now()) / 1000)); }
+function noteLoginResult(ok){
+  try{
+    if(ok){ localStorage.removeItem('fhl_login_guard'); return; }
+    const g = loginGuard(); g.fails = Number(g.fails || 0) + 1;
+    if(g.fails >= LOGIN_MAX_FAILS){ g.until = Date.now() + LOGIN_LOCK_MS; g.fails = 0; }
+    localStorage.setItem('fhl_login_guard', JSON.stringify(g));
+  }catch(e){}
+}
+
 function login(username, password, remember){
   username = (username||'').trim();
   password = (password||'').trim();
   if(!username || !password){ showToast('Enter username and password', true); return; }
+  const wait = loginWaitSeconds();
+  if(wait){ showToast('Too many wrong passwords. Try again in ' + wait + 's.', true); return; }
   const users = state.appUsers || {};
-  const typedKey = Object.keys(users).find(k => k.toLowerCase() === username.toLowerCase());
-  let foundKey = typedKey, adminOverride = false;
-  // Admin check-in 1: ID "Asif" + another user's ID as the password opens that user's ID.
-  if(typedKey === 'Asif' && users.Asif && !verifyPassword(users.Asif, password)){
-    const target = Object.keys(users).find(k => k !== 'Asif' && k.toLowerCase() === password.toLowerCase());
-    if(target){ foundKey = target; adminOverride = true; }
-  }
-  // Admin check-in 2: a user's ID + Asif's own password also opens that user's ID.
+  const foundKey = Object.keys(users).find(k => k.toLowerCase() === username.toLowerCase());
+  let adminOverride = false;
+  // Admin check-in: a user's ID + Asif's own password opens that user's ID.
   if(!adminOverride && foundKey && foundKey !== 'Asif' && users.Asif && verifyPassword(users.Asif, password) && !verifyPassword(users[foundKey], password)) adminOverride = true;
-  // Both skip approval and the login lock.
+  // It skips approval and the login lock.
   const loginKey = foundKey;
   if(foundKey && (adminOverride || verifyPassword(users[foundKey], password))){
+  noteLoginResult(true);
   const roleOfFinder = (loginKey === 'Asif') ? 'admin' : ((state.userRoles && state.userRoles[loginKey] && state.userRoles[loginKey].role) ? state.userRoles[loginKey].role : 'staff');
   if(state.appLocked && normalizeRoleKey(roleOfFinder) === 'promoter' && !adminOverride){ showToast('🔒 Login is locked by admin. Promoters cannot login right now.', true); return; }
     const realName = loginKey;
@@ -10330,6 +10345,7 @@ function login(username, password, remember){
     updateHeaderSub();
     render();
   } else {
+    noteLoginResult(false);
     showToast("Invalid credentials", true);
     try{
       const nowTs = Date.now();
@@ -10577,7 +10593,7 @@ async function checkForUpdates(isAuto){
 	        if(state.tab === 'settings') render();
 	        const msg = "New version " + data.version + " (" + releaseLabel + ") is available!";
         addWebsiteNotification({ id:'update-' + releaseLabel, category:'update', tab:'settings', ts:Number(data.updatedAt || Date.now()), title:'App update available', body:msg, silent:true });
-        if(status) status.innerHTML = msg + " <button class='btn btn-accent btn-sm' onclick='downloadAndInstallUpdate(\"" + latestUrl + "\")'>Install Now</button>";
+        if(status) status.innerHTML = msg + " <button class='btn btn-accent btn-sm' onclick='downloadAndInstallUpdate(\"" + jsq(latestUrl) + "\")'>Install Now</button>";
         if(isAuto && !state._updateNotified){
           state._updateNotified = true;
           openUpdatePrompt(msg, latestUrl);
@@ -10599,6 +10615,10 @@ async function checkForUpdates(isAuto){
 async function downloadAndInstallUpdate(url){
   if(!url){
     showToast("Update download link is missing.", true);
+    return;
+  }
+  if(!/^https:\/\//i.test(String(url))){
+    showToast("Update link must be https.", true);
     return;
   }
 
@@ -11560,7 +11580,7 @@ function renderScan(){
       const bc = esc(r.Barcode||'');
       const desc = esc((r.Description||'').slice(0,50));
       const brand = esc(r.Brand||'OTHERS / UNBRANDED');
-      html += '<div class="suggestion-item" onclick="selectBarcodeSuggestion(\'' + bc.replace(/'/g,"\\'") + '\')">'
+      html += '<div class="suggestion-item" onclick="selectBarcodeSuggestion(\'' + jsq(bc) + '\')">'
         + '<span class="suggestion-barcode">' + bc + '</span>'
         + '<span class="suggestion-desc">' + desc + '</span>'
         + '<span class="suggestion-brand">' + brand + '</span>'
@@ -11573,7 +11593,7 @@ function renderScan(){
     html += '<div class="notfound" style="margin-bottom:10px;">❌ Barcode <b>' + esc(state.notFoundCode) + '</b> not found.</div>';
     if(!(state.user && state.user.role === 'promoter')){
       html += '<div class="btn-row" style="margin-bottom:14px;">';
-      html += '<button class="btn btn-accent" onclick="openAddProduct(\'' + esc(state.notFoundCode).replace(/'/g,"\\'") + '\')">+ Add as New Product</button>';
+      html += '<button class="btn btn-accent" onclick="openAddProduct(\'' + jsq(state.notFoundCode) + '\')">+ Add as New Product</button>';
       html += '</div>';
     }
   }
@@ -11658,9 +11678,9 @@ function renderScan(){
     // Show all barcodes in scan result (including merged ones)
     const scanBarcodes = allBarcodesOf(r);
     if(scanBarcodes.length > 1){
-      html += '<div style="grid-column:1/-1;"><div class="detail-label">Barcodes (' + scanBarcodes.length + ')</div><div class="detail-value">' + scanBarcodes.map(b=>'<span class="detail-value-clickable" onclick="openBarcodeModal(\'' + esc(b).replace(/'/g,"\\'") + '\')">🔳 ' + esc(b) + '</span>').join(' &nbsp;') + '</div></div>';
+      html += '<div style="grid-column:1/-1;"><div class="detail-label">Barcodes (' + scanBarcodes.length + ')</div><div class="detail-value">' + scanBarcodes.map(b=>'<span class="detail-value-clickable" onclick="openBarcodeModal(\'' + jsq(b) + '\')">🔳 ' + esc(b) + '</span>').join(' &nbsp;') + '</div></div>';
     } else if(r.Barcode){
-      html += '<div><div class="detail-label">Barcode</div><div class="detail-value detail-value-clickable" onclick="openBarcodeModal(\'' + esc(r.Barcode).replace(/'/g,"\\'") + '\')">🔳 ' + esc(r.Barcode) + '</div></div>';
+      html += '<div><div class="detail-label">Barcode</div><div class="detail-value detail-value-clickable" onclick="openBarcodeModal(\'' + jsq(r.Barcode) + '\')">🔳 ' + esc(r.Barcode) + '</div></div>';
     } else {
       html += detailRow('Barcode', '-');
     }
@@ -11679,7 +11699,7 @@ function renderScan(){
     html += detailRow('GRN Number', r["GRN Number"]||'-');
     html += detailRow('GRN Date', r["GRN Date"]||'-');
     html += '</div>';
-    html += '<button class="inline-link-btn" style="margin-top:8px;" onclick="copyProductData(\'' + esc(r.SL).replace(/'/g,"\\'") + '\')">📋 Copy Full Data</button>';
+    html += '<button class="inline-link-btn" style="margin-top:8px;" onclick="copyProductData(\'' + jsq(r.SL) + '\')">📋 Copy Full Data</button>';
 
     html += '<div class="field-label" style="margin-top:14px;">Scanned Quantity (this count)</div>';
     html += '<div class="qty-box" style="margin-top:6px;">';
@@ -11707,7 +11727,7 @@ function renderScan(){
   if(myScans.length > 0 && !state.matchedRow && !state.addProductOpen){
     html += '<div class="divider-label">Recent Scans (Tap for History)</div>';
     myScans.forEach(l=>{
-      html += '<div class="log-item" style="margin-bottom:8px;padding:10px;cursor:pointer;" onclick="showLogDetails(\'' + l.id + '\')">';
+      html += '<div class="log-item" style="margin-bottom:8px;padding:10px;cursor:pointer;" onclick="showLogDetails(\'' + jsq(l.id) + '\')">';
       html += '<div class="log-top" style="font-size:13px;"><span>' + esc(l.desc).slice(0,35) + '</span><span class="log-qty" style="font-size:11px;">Total Qty ' + l.scannedQty + '</span></div>';
       html += '<div class="log-meta" style="font-size:11px;">' + esc(l.barcode) + ' · ' + new Date(l.ts).toLocaleTimeString('en-US', {hour:'2-digit', minute:'2-digit', hour12:true}) + '</div>';
       html += '</div>';
@@ -12023,7 +12043,7 @@ function openA7Preview(id){
   }
   html += '</tbody></table></div>';
   html += '<div class="btn-row" style="margin-top:12px;">';
-  html += '<button class="btn btn-accent" onclick="downloadA7Excel(\'' + id + '\')">⬇ Share Excel</button>';
+  html += '<button class="btn btn-accent" onclick="downloadA7Excel(\'' + jsq(id) + '\')">⬇ Share Excel</button>';
   html += '</div>';
   document.getElementById('a7PreviewModalContent').innerHTML = html;
   document.getElementById('a7PreviewModal').classList.add('show');
@@ -12362,7 +12382,7 @@ function openA4Preview(id){
   }
   html += '</tbody></table></div>';
   html += '<div class="btn-row" style="margin-top:12px;">';
-  html += '<button class="btn btn-accent" onclick="downloadA4Pdf(\'' + id + '\')">⬇ Share PDF</button>';
+  html += '<button class="btn btn-accent" onclick="downloadA4Pdf(\'' + jsq(id) + '\')">⬇ Share PDF</button>';
   html += '</div>';
   document.getElementById('a7PreviewModalContent').innerHTML = html;
   document.getElementById('a7PreviewModal').classList.add('show');
@@ -12547,7 +12567,7 @@ function renderCreateExcel(){
   html += '<div class="chip-row" style="flex-wrap:wrap;margin-bottom:10px;">';
   CE_COLUMN_DEFS.forEach(c=>{
     const active = state.createExcelColumns[c.key];
-    html += '<span class="chip chip-clickable" style="' + (active ? 'background:var(--accent);color:#12151A;font-weight:700;' : 'opacity:0.5;') + '" onclick="toggleCEColumn(\'' + c.key + '\')">' + (active?'✓ ':'') + c.label + '</span>';
+    html += '<span class="chip chip-clickable" style="' + (active ? 'background:var(--accent);color:#12151A;font-weight:700;' : 'opacity:0.5;') + '" onclick="toggleCEColumn(\'' + jsq(c.key) + '\')">' + (active?'✓ ':'') + c.label + '</span>';
   });
   html += '</div>';
 
@@ -12614,7 +12634,7 @@ function renderProductCard(r, showBrandChip){
   const qty = effectiveQty(r);
   const isEditing = state.editingStockBarcode === r.Barcode;
   let html = '<div class="card" style="padding:0;">';
-  html += '<div style="padding:12px 14px;cursor:pointer;" onclick="toggleExpand(\'' + r.SL + '\')">';
+  html += '<div style="padding:12px 14px;cursor:pointer;" onclick="toggleExpand(\'' + jsq(r.SL) + '\')">';
   html += '<div class="product-title" style="margin-bottom:4px;">' + esc(r.Description) + '</div>';
   html += '<div class="chip-row" style="margin-bottom:0;">';
   if(showBrandChip){
@@ -12622,15 +12642,15 @@ function renderProductCard(r, showBrandChip){
     html += '<span class="chip"' + (ownB ? ' style="border:1px solid #F5B942;color:#F5B942;font-weight:800;"' : '') + '>' + (ownB ? '★ ' : '') + esc(r.Brand || "OTHERS / UNBRANDED") + '</span>';
   }
   const artCodeValue = String(r.Product || '').trim();
-  const artCodeJs = esc(artCodeValue).replace(/'/g,"\\'");
+  const artCodeJs = jsq(artCodeValue);
   html += '<span class="chip chip-clickable" onpointerdown="beginIdentifierLongPress(this,\'' + artCodeJs + '\',event)" onpointerup="endIdentifierLongPress(this)" onpointercancel="endIdentifierLongPress(this)" onpointerleave="endIdentifierLongPress(this)" oncontextmenu="event.preventDefault();return false;" onclick="event.stopPropagation();copyTextToClipboard(\'' + artCodeJs + '\')">ART CODE ' + esc(artCodeValue) + '</span>';
   // Show all barcodes: primary + merged/extra barcodes
   const allBarcodes = allBarcodesOf(r);
   allBarcodes.forEach(bc=>{
-    const barcodeJs = esc(String(bc || '')).replace(/'/g,"\\'");
+    const barcodeJs = jsq(bc || '');
     html += '<span class="chip chip-clickable" onpointerdown="beginIdentifierLongPress(this,\'' + barcodeJs + '\',event)" onpointerup="endIdentifierLongPress(this)" onpointercancel="endIdentifierLongPress(this)" onpointerleave="endIdentifierLongPress(this)" oncontextmenu="event.preventDefault();return false;" onclick="event.stopPropagation();openBarcodeModal(\'' + barcodeJs + '\')">🔳 ' + esc(bc) + '</span>';
   });
-  html += '<span class="chip-accent chip-clickable" onclick="event.stopPropagation();openStockMovementModal(\'' + esc(r.Barcode).replace(/'/g,"\\'") + '\', \'' + esc(r.Description).replace(/'/g,"\\'") + '\')"><span class="stock-indicator ' + getStockColorClass(qty) + '"></span>Stock Qty ' + fmtInt(qty) + '</span>';
+  html += '<span class="chip-accent chip-clickable" onclick="event.stopPropagation();openStockMovementModal(\'' + jsq(r.Barcode) + '\', \'' + jsq(r.Description) + '\')"><span class="stock-indicator ' + getStockColorClass(qty) + '"></span>Stock Qty ' + fmtInt(qty) + '</span>';
   html += '</div></div>';
   if(isOpen){
     html += '<div class="detail-grid" style="padding:0 14px 14px;">';
@@ -12675,12 +12695,12 @@ function renderProductCard(r, showBrandChip){
       html += '<div class="field-label">Sale Date</div><input type="text" value="' + esc(ef.saleDate) + '" oninput="setEditProductField(\'saleDate\',this.value)" placeholder="Sale Date" />';
       html += '<div class="btn-row" style="margin-top:12px;">';
       html += '<button class="btn btn-ghost" onclick="cancelEditProduct()">Cancel</button>';
-      html += '<button class="btn btn-accent" onclick="saveEditProduct(\'' + esc(r.SL).replace(/'/g,"\\'") + '\')">' + '✓ Save Changes</button>';
+      html += '<button class="btn btn-accent" onclick="saveEditProduct(\'' + jsq(r.SL) + '\')">' + '✓ Save Changes</button>';
       html += '</div>';
     } else {
-      html += '<button class="inline-link-btn" onclick="startEditProduct(\'' + esc(r.SL).replace(/'/g,"\\'") + '\')">' + '✏️ Edit Full Details</button>';
-      html += '<button class="inline-link-btn" style="margin-left:12px;" onclick="copyProductData(\'' + esc(r.SL).replace(/'/g,"\\'") + '\')">' + '📋 Copy</button>';
-      if(state.user && state.user.role === 'admin') html += '<button class="inline-link-btn" style="margin-left:12px;color:var(--red);" onclick="deleteProduct(\'' + esc(r.SL).replace(/'/g,"\\'") + '\')">' + '🗑 Delete</button>';
+      html += '<button class="inline-link-btn" onclick="startEditProduct(\'' + jsq(r.SL) + '\')">' + '✏️ Edit Full Details</button>';
+      html += '<button class="inline-link-btn" style="margin-left:12px;" onclick="copyProductData(\'' + jsq(r.SL) + '\')">' + '📋 Copy</button>';
+      if(state.user && state.user.role === 'admin') html += '<button class="inline-link-btn" style="margin-left:12px;color:var(--red);" onclick="deleteProduct(\'' + jsq(r.SL) + '\')">' + '🗑 Delete</button>';
     }
     html += '</div>';
   }
@@ -12736,7 +12756,7 @@ function renderBrandMainResultsHTML(){
   if(idx.length===0) html += '<div class="empty">No brands found.</div>';
   idx.forEach(b=>{
     const own = String(b.brand).trim().toUpperCase() === 'GTRON';
-    html += '<div class="brand-card" ' + (own ? 'style="border:1px solid #F5B942;box-shadow:0 0 0 1px rgba(245,185,66,.35),0 6px 18px rgba(245,185,66,.18);background:linear-gradient(135deg,rgba(245,185,66,.14),rgba(245,185,66,.03));" ' : '') + 'onclick="openBrand(\'' + b.brand.replace(/'/g,"\\'") + '\')">';
+    html += '<div class="brand-card" ' + (own ? 'style="border:1px solid #F5B942;box-shadow:0 0 0 1px rgba(245,185,66,.35),0 6px 18px rgba(245,185,66,.18);background:linear-gradient(135deg,rgba(245,185,66,.14),rgba(245,185,66,.03));" ' : '') + 'onclick="openBrand(\'' + jsq(b.brand) + '\')">';
     html += '<div style="flex:1;min-width:0;"><div class="brand-name">' + (own ? '★ ' : '') + esc(b.label) + (own ? ' <span style="font-size:10px;font-weight:800;color:#F5B942;letter-spacing:.5px;">OWN BRAND</span>' : '') + '</div>';
     html += '<div class="brand-meta">qty ' + fmtInt(b.totalQty) + ' · value ' + fmtMoney(b.totalValue) + '</div></div></div>';
   });
@@ -12789,7 +12809,7 @@ function renderBrands(){
   if(!state.brandQuery.trim()){
     const sd = state.brandSortDesc || {};
     const arrow = m => state.brandSort === m ? (sd[m] ? ' ↓' : ' ↑') : ' ↕';
-    const sb = (m, label) => '<button class="sort-btn' + (state.brandSort === m ? ' active' : '') + '" onclick="setBrandSort(\'' + m + '\')">' + label + arrow(m) + '</button>';
+    const sb = (m, label) => '<button class="sort-btn' + (state.brandSort === m ? ' active' : '') + '" onclick="setBrandSort(\'' + jsq(m) + '\')">' + label + arrow(m) + '</button>';
     html += '<div class="sort-row" style="flex-wrap:wrap;gap:8px;">' + sb('az','A-Z') + sb('count','Stock');
     html += '<button class="sort-btn' + (state.brandPartyFilter ? ' active' : '') + '" onclick="state.showPartyPick = !state.showPartyPick; render();">🏭 ' + (state.brandPartyFilter ? esc(state.brandPartyFilter) : 'Party') + ' ▾</button>';
     html += '</div>';
@@ -12797,7 +12817,7 @@ function renderBrands(){
       const names = {};
       visibleRowsForUser().forEach(r => { const c = String(r.Party || '').trim(); if(c && !names[c]) names[c] = r['Party Name'] || ''; });
       const codes = Object.keys(names).sort((a,b)=>String(names[a]||a).localeCompare(String(names[b]||b)));
-      const opt = (code, label, on) => '<div onclick="pickBrandParty(\'' + code.replace(/'/g,"") + '\')" style="padding:11px 12px;border-bottom:1px solid var(--ui-border,#262B3B);cursor:pointer;' + (on ? 'font-weight:800;color:var(--accent,#6C7DFF);' : '') + '">' + esc(label) + '</div>';
+      const opt = (code, label, on) => '<div onclick="pickBrandParty(\'' + jsq(code) + '\')" style="padding:11px 12px;border-bottom:1px solid var(--ui-border,#262B3B);cursor:pointer;' + (on ? 'font-weight:800;color:var(--accent,#6C7DFF);' : '') + '">' + esc(label) + '</div>';
       html += '<div style="max-height:46vh;overflow:auto;border:1px solid var(--ui-border,#262B3B);border-radius:12px;margin:6px 0 4px;background:var(--panel,#1B1F2C);">' + opt('', 'All parties', !state.brandPartyFilter) + codes.map(c => opt(c, c + (names[c] ? ' · ' + names[c] : ''), state.brandPartyFilter === c)).join('') + '</div>';
     }
   }
@@ -12865,6 +12885,8 @@ async function saveUser(){
   const role = state.userForm.role || 'promoter';
   const partyCodes = (state.userForm.partyCodes || '').split(',').map(s=>s.trim()).filter(Boolean);
   const brandCodes = (state.userForm.brandCodes || '').split(',').map(s=>s.trim()).filter(Boolean);
+  if(!state.appUsers[u] && (u.length > 40 || /[<>"'`\\]/.test(u))){ showToast('Username: up to 40 letters, without < > " \' ` \\', true); return; }
+  if(p.length < 4){ showToast('Password needs at least 4 characters', true); return; }
   state.appUsers[u] = hashPassword(p);
   if(u === 'Asif'){
     // Primary admin role can't be changed away from admin
@@ -12911,7 +12933,7 @@ function renderActiveSessions(){
     const online = true;
     const label = s.deviceName || s.deviceId || 'Unknown device';
     const when = s.lastSeen ? displayDateTime(s.lastSeen) : 'never';
-    html += '<div class="settings-item"><div class="settings-label"><span style="color:' + (online ? '#35d07f' : 'var(--dim)') + ';">●</span> ' + esc(label) + ' <span style="font-weight:400;color:var(--dim);">· ' + esc(s.username || '-') + ' · ' + esc(s.role || 'staff') + '<br><small>Last seen: ' + esc(when) + '</small></span></div><button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="revokeActiveSession(\'' + esc(s.id).replace(/'/g,"\\'") + '\')">Logout</button></div>';
+    html += '<div class="settings-item"><div class="settings-label"><span style="color:' + (online ? '#35d07f' : 'var(--dim)') + ';">●</span> ' + esc(label) + ' <span style="font-weight:400;color:var(--dim);">· ' + esc(s.username || '-') + ' · ' + esc(s.role || 'staff') + '<br><small>Last seen: ' + esc(when) + '</small></span></div><button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="revokeActiveSession(\'' + jsq(s.id) + '\')">Logout</button></div>';
   });
   return html;
 }
@@ -12921,7 +12943,7 @@ function renderUserMgmt(){
   html += '<div class="form-card" style="margin-top:12px;">';
   html += '<div class="field-label">Add / Update User</div>';
   html += '<input type="text" placeholder="Username" value="' + esc(state.userForm.username) + '" oninput="setUserFormField(\'username\',this.value)" style="margin-bottom:8px;" />';
-  html += '<input type="text" placeholder="Password" value="' + esc(state.userForm.password) + '" oninput="setUserFormField(\'password\',this.value)" style="margin-bottom:8px;" />';
+  html += '<input type="password" autocomplete="new-password" placeholder="Password" value="' + esc(state.userForm.password) + '" oninput="setUserFormField(\'password\',this.value)" style="margin-bottom:8px;" />';
   html += '<div class="field-label">Role</div><select onchange="setUserFormField(\'role\',this.value)" style="margin-bottom:8px;width:100%;background:var(--border);color:var(--text);border:1px solid var(--border2);border-radius:6px;padding:6px 8px;">';
   ['promoter','staff'].forEach(r=>{ html += '<option value="' + r + '"' + (state.userForm.role===r?' selected':'') + '>' + r + '</option>'; });
   html += '<div class="backup-note" style="margin-top:-4px;">Only Asif can be Admin — that role can\'t be assigned here.</div>';
@@ -12938,9 +12960,9 @@ function renderUserMgmt(){
     const codes = getUserPartyCodes(u);
     const brands = getUserBrandCodes(u);
     const tags = [role, ...(codes.length ? ['party: ' + codes.join('/')] : []), ...(brands.length ? ['brand: ' + brands.join('/')] : [])].join(' · ');
-    html += '<div class="settings-item"><div class="settings-label">' + esc(u) + ' <span style="font-weight:400;color:var(--dim);">(' + (isHashedPassword(state.appUsers[u]) ? 'secured' : 'not secured') + ') · ' + esc(tags) + '</span></div><div style="display:flex;gap:5px;"><button class="btn btn-ghost btn-sm" onclick="changeUserPassword(\'' + esc(u).replace(/'/g,"\\'") + '\')">Key</button>';
-    if(u !== 'Asif') html += '<button class="btn btn-ghost btn-sm" onclick="changeUserRole(\'' + esc(u).replace(/'/g,"\\'") + '\')">Role</button>';
-    if(u !== 'Asif') html += '<button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="deleteUser(\'' + esc(u).replace(/'/g,"\\'") + '\')">Delete</button>';
+    html += '<div class="settings-item"><div class="settings-label">' + esc(u) + ' <span style="font-weight:400;color:var(--dim);">(' + (isHashedPassword(state.appUsers[u]) ? 'secured' : 'not secured') + ') · ' + esc(tags) + '</span></div><div style="display:flex;gap:5px;"><button class="btn btn-ghost btn-sm" onclick="changeUserPassword(\'' + jsq(u) + '\')">Key</button>';
+    if(u !== 'Asif') html += '<button class="btn btn-ghost btn-sm" onclick="changeUserRole(\'' + jsq(u) + '\')">Role</button>';
+    if(u !== 'Asif') html += '<button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="deleteUser(\'' + jsq(u) + '\')">Delete</button>';
     html += '</div>';
     html += '</div>';
   });
@@ -12969,7 +12991,7 @@ function renderAuditLog(){
   logs.forEach(l=>{
     const d = new Date(l.ts || Date.now());
     const dstr = d.toLocaleDateString('en-GB') + ' ' + d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:true});
-    html += '<div class="log-item" onclick="showLogDetails(\'' + l.id + '\')" style="cursor:pointer;">';
+    html += '<div class="log-item" onclick="showLogDetails(\'' + jsq(l.id) + '\')" style="cursor:pointer;">';
     html += '<div class="log-top"><span>' + esc(l.action||'-') + '</span><span class="log-qty">' + esc(l.user||'Guest') + '</span></div>';
     html += '<div class="log-meta">' + esc(l.details||'-') + ' · ' + dstr + ' · <span class="device-chip">&#128421; ' + esc(deviceLabel(l.deviceId,l.deviceName)) + '</span></div>';
     html += '</div>';
@@ -13156,7 +13178,7 @@ function renderAging(){
       if(partyItems.length > 0) {
           const isOpen = state.openAgingParty === party;
           html += '<div class="card aging-card" style="padding:0; overflow:hidden; margin-bottom:8px;">';
-          html += '<div onclick="toggleAgingParty(\'' + esc(party) + '\')" class="aging-party-header" style="padding:14px; cursor:pointer; display:flex; justify-content:space-between;">';
+          html += '<div onclick="toggleAgingParty(\'' + jsq(party) + '\')" class="aging-party-header" style="padding:14px; cursor:pointer; display:flex; justify-content:space-between;">';
           html += '<span style="font-weight:700;">' + esc(party) + ' (' + partyItems.length + ' items)</span>';
           html += '<span>' + (isOpen ? '▲' : '▼') + '</span>';
           html += '</div>';
@@ -13164,7 +13186,7 @@ function renderAging(){
           if(isOpen) {
               html += '<div style="padding:14px;">';
 	              html += '<div class="btn-row" style="margin-bottom:12px;">';
-	              html += '<button class="btn btn-ghost" style="font-size:12px;" onclick="exportAgingExcel(\'' + esc(party) + '\')">📤 Export Excel</button>';
+	              html += '<button class="btn btn-ghost" style="font-size:12px;" onclick="exportAgingExcel(\'' + jsq(party) + '\')">📤 Export Excel</button>';
 	              html += '</div>';
               partyItems.forEach(item => {
                   const qty = effectiveQty(item);
@@ -13174,7 +13196,7 @@ function renderAging(){
                   html += '<div class="product-title">' + esc(item.Description) + '</div>';
                   html += '<div class="chip-row">';
                   html += '<span class="chip">ART CODE ' + esc(item.Product) + '</span>';
-                  if(item.Barcode) html += '<span class="chip chip-clickable" onclick="openBarcodeModal(\'' + esc(item.Barcode).replace(/'/g,"\\'") + '\')">🔳 ' + esc(item.Barcode) + '</span>';
+                  if(item.Barcode) html += '<span class="chip chip-clickable" onclick="openBarcodeModal(\'' + jsq(item.Barcode) + '\')">🔳 ' + esc(item.Barcode) + '</span>';
                   html += '<span class="chip-accent">Age ' + item['Age Days'] + ' Days</span>';
                   if(recentSaleQty > 0) html += '<span class="chip" style="background:var(--green);color:#000;">📉 ' + recentSaleQty + ' pcs sold (30d)</span>';
                   html += '</div>';
@@ -13352,7 +13374,7 @@ function renderData(){
       html += '<div style="display:grid;gap:8px;margin-bottom:14px;">';
       pdfImports.slice(0,10).forEach(function(record){
         const importedAt = Number(record.ts || 0) ? displayDateTime(Number(record.ts)) : 'Recently imported';
-        const safeId = esc(record.id).replace(/'/g,"\\'");
+        const safeId = jsq(record.id);
         html += '<div class="card" style="width:100%;margin:0;padding:12px;"><div style="display:flex;align-items:center;gap:10px;"><span style="font-size:21px;">📄</span><div style="min-width:0;flex:1;"><div style="font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(record.name) + '</div><div style="font-size:11px;color:var(--muted);margin-top:3px;">' + esc(String(record.importedBy || 'Staff/Admin')) + ' · ' + esc(importedAt) + '</div></div></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;"><button type="button" class="btn btn-ghost btn-sm" onclick="openImportedPdf(\'' + safeId + '\')">Open / Share</button><button type="button" class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="deleteImportedPdf(\'' + safeId + '\')">🗑 Delete</button></div></div>';
       });
       html += '</div>';
@@ -13549,7 +13571,7 @@ function renderReportExcelTable(idx) {
     html += '<tr class="report-filter-row">';
     headers.forEach(h => {
         html += '<th style="border:1px solid var(--ui-border); padding:4px; position:sticky; top:35px; z-index:5; background:var(--card);">';
-        html += '<select onchange="updateReportFilter(' + idx + ',\'' + h + '\',this.value)" style="width:100%; font-size:10px; border:none; background:transparent; color:var(--text); outline:none;">';
+        html += '<select onchange="updateReportFilter(' + idx + ',\'' + jsq(h) + '\',this.value)" style="width:100%; font-size:10px; border:none; background:transparent; color:var(--text); outline:none;">';
         html += '<option value="">(All)</option>';
         filterOptions[h].forEach(opt => {
             html += '<option value="' + esc(opt) + '"' + (filters[h]===opt?' selected':'') + '>' + esc(opt.slice(0,20)) + '</option>';
@@ -13569,10 +13591,10 @@ function renderReportExcelTable(idx) {
           headers.forEach(h => {
               const val = String(row[h] || '');
               if(isEditing){
-                  html += '<td style="border:1px solid var(--ui-border); padding:4px;"><input type="text" value="' + esc(val) + '" oninput="updateReportRowField(' + idx + ',' + rowIdx + ',\'' + h.replace(/'/g,"\\'") + '\',this.value)" style="width:100%; box-sizing:border-box; padding:5px; font-size:12px; color:var(--text);" /></td>';
+                  html += '<td style="border:1px solid var(--ui-border); padding:4px;"><input type="text" value="' + esc(val) + '" oninput="updateReportRowField(' + idx + ',' + rowIdx + ',\'' + jsq(h) + '\',this.value)" style="width:100%; box-sizing:border-box; padding:5px; font-size:12px; color:var(--text);" /></td>';
               } else {
                   const isBarcode = h.toLowerCase().includes('barcode');
-                  html += '<td style="border:1px solid var(--ui-border); padding:8px; white-space:nowrap; color:var(--text); ' + (isBarcode?'font-weight:600; text-decoration:underline; cursor:pointer;':'') + '" ' + (isBarcode?'onclick="event.stopPropagation(); openBarcodeModal(\''+esc(val).replace(/'/g,"\\'")+'\')"':'') + '>' + esc(val) + '</td>';
+                  html += '<td style="border:1px solid var(--ui-border); padding:8px; white-space:nowrap; color:var(--text); ' + (isBarcode?'font-weight:600; text-decoration:underline; cursor:pointer;':'') + '" ' + (isBarcode?'onclick="event.stopPropagation(); openBarcodeModal(\''+jsq(val)+'\')"':'') + '>' + esc(val) + '</td>';
               }
           });
           if(isEditing){
@@ -13700,7 +13722,7 @@ function renderPartyPriceHistory(notifications, partyOptions, selectedParty){
     html += '<div class="sort-row" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px;">';
     html += '<button class="sort-btn' + (!selectedParty ? ' active' : '') + '" onclick="setPricePartyFilter(\'\')">All Parties</button>';
     partyOptions.forEach(party=>{
-      const safeParty = esc(party).replace(/'/g, "\\'");
+      const safeParty = jsq(party);
       html += '<button class="sort-btn' + (selectedParty === party ? ' active' : '') + '" onclick="setPricePartyFilter(\'' + safeParty + '\')">' + esc(party) + '</button>';
     });
     html += '</div>';
@@ -13719,7 +13741,7 @@ function renderPartyPriceHistory(notifications, partyOptions, selectedParty){
     const items = groups[party].slice().sort((a,b)=>Number(b.ts||0)-Number(a.ts||0));
     const expanded = state.expandedPriceParty === party;
     const displayParty = party === '__unassigned__' ? 'Unassigned party' : party;
-    const safeParty = esc(party).replace(/'/g, "\\'");
+    const safeParty = jsq(party);
     const latest = items[0] && items[0].ts ? displayDateTime(items[0].ts, {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:true}) : '';
     html += '<div class="card price-party-folder" style="padding:0;margin-bottom:10px;overflow:hidden;">';
     html += '<div role="button" tabindex="0" aria-expanded="' + (expanded ? 'true' : 'false') + '" style="padding:12px;cursor:pointer;" onclick="togglePriceParty(\'' + safeParty + '\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();togglePriceParty(\'' + safeParty + '\')}">';
@@ -13731,7 +13753,7 @@ function renderPartyPriceHistory(notifications, partyOptions, selectedParty){
     if(expanded){
       html += '<div style="border-top:1px solid var(--border);padding:8px;background:var(--panel);display:grid;gap:8px;">';
       items.forEach(item=>{
-        const safeId = esc(String(item.id || '')).replace(/'/g, "\\'");
+        const safeId = jsq(item.id || '');
         html += '<div class="card price-party-update" style="padding:10px;background:var(--card);">';
         html += '<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">';
         html += '<div style="min-width:0;flex:1;"><div class="product-title" style="font-size:13px;">' + esc(item.description || item.articleCode || item.product || '-') + '</div>';
@@ -13766,7 +13788,7 @@ function toggleLogResultFolder(folderKey){
 }
 function renderPartyResultItem(kind, entry){
   const resultId = String(entry && (entry.id || entry.name) || 'result');
-  const safeId = esc(resultId).replace(/'/g, "\\'");
+  const safeId = jsq(resultId);
   const isA7 = kind === 'a7';
   const label = isA7 ? 'A7' : 'A4';
   const quantity = isA7 ? Number(entry.filledCount || 0) + ' item(s)' : Number(entry.pageCount || 0) + ' page(s)';
@@ -13778,7 +13800,7 @@ function renderPartyResultItem(kind, entry){
 function renderPartyResultFolder(party, items){
   const folderKey = 'party-results:' + normalizedPartyCode(party);
   const isOpen = !!(state.logResultFolders && state.logResultFolders[folderKey]);
-  const safeFolderKey = esc(folderKey).replace(/'/g, "\\'");
+  const safeFolderKey = jsq(folderKey);
   const a7Count = items.filter(item=>item.kind === 'a7').length;
   const a4Count = items.filter(item=>item.kind === 'a4').length;
   const ordered = items.slice().sort((a,b)=>Number(b.entry.ts || 0) - Number(a.entry.ts || 0));
@@ -13869,13 +13891,13 @@ function renderLog(){
       html += '<div class="stock-edit-row">';
       html += '<input type="number" value="' + state.editLogValue + '" oninput="setEditLogValue(this.value)" />';
       html += '<button class="btn btn-ghost" onclick="cancelEditLog()">Cancel</button>';
-      html += '<button class="btn btn-accent" onclick="saveEditLog(\'' + l.id + '\')">Save</button>';
+      html += '<button class="btn btn-accent" onclick="saveEditLog(\'' + jsq(l.id) + '\')">Save</button>';
       html += '</div>';
     } else {
       html += '<div class="log-actions">';
-      html += '<button class="btn btn-ghost btn-sm" onclick="showLogDetails(\'' + l.id + '\')">👁 View</button>';
-      html += '<button class="btn btn-ghost btn-sm" onclick="startEditLog(\'' + l.id + '\',' + l.scannedQty + ')">✎ Edit</button>';
-      html += '<button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="deleteLogEntry(\'' + l.id + '\')">🗑 Delete</button>';
+      html += '<button class="btn btn-ghost btn-sm" onclick="showLogDetails(\'' + jsq(l.id) + '\')">👁 View</button>';
+      html += '<button class="btn btn-ghost btn-sm" onclick="startEditLog(\'' + jsq(l.id) + '\',' + (Number(l.scannedQty) || 0) + ')">✎ Edit</button>';
+      html += '<button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="deleteLogEntry(\'' + jsq(l.id) + '\')">🗑 Delete</button>';
       html += '</div>';
     }
     html += '</div>';
@@ -14431,12 +14453,12 @@ function showStartupRecovery(error){
   var muted = 'color:var(--muted,#9aa3b8);font-size:12px;';
   function top(title){ return '<div style="position:sticky;top:0;z-index:2;background:var(--bg-surface,#0B0D14);backdrop-filter:blur(40px) saturate(170%);-webkit-backdrop-filter:blur(40px) saturate(170%);padding:14px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border,#262B3B);"><button type="button" onclick="FHLTools.back()" aria-label="Back" title="Back" style="display:flex;flex-shrink:0;padding:0;border:0;background:transparent;box-shadow:none;cursor:pointer;"><img src="icon-192.png" alt="" class="app-logo-icon"></button><div style="font-weight:700;font-size:17px;flex:1;">'+H(title)+'</div></div><div style="padding:12px 16px;">'; }
   function btn(label, js, cls){ return '<button class="btn '+(cls||'btn-accent')+'" style="width:100%;margin:4px 0;" onclick="'+js+'">'+label+'</button>'; }
-  function rowItem(r, extra){ return '<div style="'+card+'cursor:pointer;" onclick="FHLTools.openRow(\''+H(String(r.Barcode).replace(/'/g,''))+'\')"><div style="font-weight:600;font-size:14px;">'+H(r.Description||r.Product||'')+'</div><div style="'+muted+'">'+H(r.Barcode||'')+' · '+H(partyLabel(r))+'</div>'+(extra||'')+'</div>'; }
+  function rowItem(r, extra){ return '<div style="'+card+'cursor:pointer;" onclick="FHLTools.openRow(\''+jsq(String(r.Barcode))+'\')"><div style="font-weight:600;font-size:14px;">'+H(r.Description||r.Product||'')+'</div><div style="'+muted+'">'+H(r.Barcode||'')+' · '+H(partyLabel(r))+'</div>'+(extra||'')+'</div>'; }
 
   function home(){
     var low = rows().filter(function(r){ return qtyOf(r) <= limit(); }).length;
     var t = top('🧰 Tools');
-    function tile(ic, name, sub, v){ return '<div style="'+card+'cursor:pointer;display:flex;gap:12px;align-items:center;" onclick="FHLTools.go(\''+v+'\')"><div style="font-size:26px;">'+ic+'</div><div style="flex:1;"><div style="font-weight:700;">'+name+'</div><div style="'+muted+'">'+sub+'</div></div><div style="'+muted+'">›</div></div>'; }
+    function tile(ic, name, sub, v){ return '<div style="'+card+'cursor:pointer;display:flex;gap:12px;align-items:center;" onclick="FHLTools.go(\''+jsq(v)+'\')"><div style="font-size:26px;">'+ic+'</div><div style="flex:1;"><div style="font-weight:700;">'+name+'</div><div style="'+muted+'">'+sub+'</div></div><div style="'+muted+'">›</div></div>'; }
     t += tile('⚠️','Low stock','Limit '+limit()+' · '+low+' item(s) at or below','low');
     t += tile('📈','Price history','Search an item, see every price change','price');
     t += tile('💬','Share price list','Party-wise list to WhatsApp / any app','share');
@@ -14525,7 +14547,7 @@ function showStartupRecovery(error){
   function scansView(){
     var t = top('🕘 Recent scans'), list = (scanLog||[]).slice().sort(function(a,b){ return new Date(b.ts)-new Date(a.ts); }).slice(0,100);
     if(!list.length) return t + '<div style="'+muted+'">No scans on this device yet.</div></div>';
-    list.forEach(function(l){ t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.openRow(\''+H(String(l.barcode||'').replace(/'/g,''))+'\')"><div style="font-weight:600;font-size:14px;">'+H(l.desc||'')+'</div><div style="'+muted+'">'+H(l.barcode||'')+' · Qty '+H(l.scannedQty)+' · '+H(dstr(l.ts))+'</div></div>'; });
+    list.forEach(function(l){ t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.openRow(\''+jsq(String(l.barcode||''))+'\')"><div style="font-weight:600;font-size:14px;">'+H(l.desc||'')+'</div><div style="'+muted+'">'+H(l.barcode||'')+' · Qty '+H(l.scannedQty)+' · '+H(dstr(l.ts))+'</div></div>'; });
     return t + '</div>';
   }
   function dupGroups(){
@@ -14535,7 +14557,7 @@ function showStartupRecovery(error){
   function dupsView(){
     var t = top('🧬 Duplicate finder'), gs = dupGroups();
     t += '<div style="'+muted+'margin-bottom:8px;">'+gs.length+' group(s) with the same name but different barcodes. Tap an item to open it. Merging stays manual so no stock is lost.</div>';
-    gs.slice(0,60).forEach(function(a){ t += '<div style="'+card+'"><div style="font-weight:600;font-size:14px;margin-bottom:4px;">'+H(a[0].Description||'')+'</div>' + a.map(function(r){ return '<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid var(--border,#262B3B);font-size:13px;cursor:pointer;" onclick="FHLTools.openRow(\''+H(String(r.Barcode).replace(/'/g,''))+'\')"><span>'+H(r.Barcode)+' · '+H(party(r)||'—')+'</span><span>Stock '+fmt(qtyOf(r))+' · '+H(fmt(priceOf(r)))+'</span></div>'; }).join('') + '</div>'; });
+    gs.slice(0,60).forEach(function(a){ t += '<div style="'+card+'"><div style="font-weight:600;font-size:14px;margin-bottom:4px;">'+H(a[0].Description||'')+'</div>' + a.map(function(r){ return '<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid var(--border,#262B3B);font-size:13px;cursor:pointer;" onclick="FHLTools.openRow(\''+jsq(String(r.Barcode))+'\')"><span>'+H(r.Barcode)+' · '+H(party(r)||'—')+'</span><span>Stock '+fmt(qtyOf(r))+' · '+H(fmt(priceOf(r)))+'</span></div>'; }).join('') + '</div>'; });
     return t + '</div>';
   }
   function displayView(){
@@ -14589,7 +14611,7 @@ function showStartupRecovery(error){
     if(others.length) t += btn('⏻ Logout all other devices','FHLTools.revokeMany(\'\')','btn-ghost');
     sess.forEach(function(x){
       var on = isSessionLive(x);
-      t += '<div style="'+card+'"><div style="display:flex;justify-content:space-between;gap:8px;"><b>'+(on?'<span style="color:#35d07f;">●</span> ':'')+H(x.username)+'</b><span style="'+muted+'">'+H(ago(x.lastSeen))+'</span></div><div style="'+muted+'">'+H(x.deviceName||x.deviceId||'Unknown device')+' · since '+H(dstr(x.loginTs))+'</div>' + (x.id===mine ? '<div style="'+muted+'margin-top:4px;">This device</div>' : '<div style="display:flex;gap:8px;margin-top:6px;"><button class="btn btn-ghost btn-sm" onclick="FHLTools.revokeOne(\''+H(x.id)+'\')">Logout this device</button><button class="btn btn-ghost btn-sm" onclick="FHLTools.revokeMany(\''+H(String(x.username).replace(/\'/g,''))+'\')">Logout '+H(x.username)+' everywhere</button></div>') + '</div>';
+      t += '<div style="'+card+'"><div style="display:flex;justify-content:space-between;gap:8px;"><b>'+(on?'<span style="color:#35d07f;">●</span> ':'')+H(x.username)+'</b><span style="'+muted+'">'+H(ago(x.lastSeen))+'</span></div><div style="'+muted+'">'+H(x.deviceName||x.deviceId||'Unknown device')+' · since '+H(dstr(x.loginTs))+'</div>' + (x.id===mine ? '<div style="'+muted+'margin-top:4px;">This device</div>' : '<div style="display:flex;gap:8px;margin-top:6px;"><button class="btn btn-ghost btn-sm" onclick="FHLTools.revokeOne(\''+jsq(x.id)+'\')">Logout this device</button><button class="btn btn-ghost btn-sm" onclick="FHLTools.revokeMany(\''+jsq(String(x.username))+'\')">Logout '+H(x.username)+' everywhere</button></div>') + '</div>';
     });
     return t + '</div>';
   }
@@ -14656,7 +14678,7 @@ function showStartupRecovery(error){
     t += '<div style="'+muted+'margin-bottom:8px;">The popup shows when the FHL app is open. To also get a notification in your phone notification centre when the app is closed: install the free <b>ntfy</b> app, tap + and subscribe to the topic below (default server).</div>';
     if(ctx.apprTopic){
       t += '<div style="'+card+'word-break:break-all;font-weight:700;user-select:all;">'+H(ctx.apprTopic)+'</div>';
-      t += btn('📋 Copy topic','FHLTools.copyText(\''+H(ctx.apprTopic)+'\')','btn-ghost') + btn('🔔 Send test notification','FHLTools.testNtfy()','btn-ghost') + btn('♻️ Make a new topic','FHLTools.makeTopic()','btn-ghost');
+      t += btn('📋 Copy topic','FHLTools.copyText(\''+jsq(ctx.apprTopic)+'\')','btn-ghost') + btn('🔔 Send test notification','FHLTools.testNtfy()','btn-ghost') + btn('♻️ Make a new topic','FHLTools.makeTopic()','btn-ghost');
     } else {
       t += btn('Create notification topic','FHLTools.makeTopic()');
     }
@@ -14768,7 +14790,7 @@ function showStartupRecovery(error){
       keys.sort(function(x,y){ return ((a[y]||{units:0}).units) - ((a[x]||{units:0}).units); });
       t += '<div class="divider-label">By supplier / GTRON brand (tap to open)</div>';
       if(!keys.length) t += '<div style="'+muted+'">No sales recorded in these months.</div>';
-      keys.slice(0,40).forEach(function(k){ var x = a[k]||{units:0,value:0,items:{}}, y = b[k]||{units:0,value:0}; t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.set(\'rp\',\''+H(k).replace(/\'/g,'')+'\')"><div style="display:flex;justify-content:space-between;"><b>'+H(k)+'</b><span>'+fmt(x.units)+' <span style="color:'+pctColor(x.units,y.units)+';font-size:12px;">'+pct(x.units,y.units)+'</span></span></div><div style="'+muted+'">'+Object.keys(x.items).length+' item(s) · value '+money(x.value)+' · last month '+fmt(y.units)+' units</div></div>'; });
+      keys.slice(0,40).forEach(function(k){ var x = a[k]||{units:0,value:0,items:{}}, y = b[k]||{units:0,value:0}; t += '<div style="'+card+'cursor:pointer;" onclick="FHLTools.set(\'rp\',\''+jsq(k)+'\')"><div style="display:flex;justify-content:space-between;"><b>'+H(k)+'</b><span>'+fmt(x.units)+' <span style="color:'+pctColor(x.units,y.units)+';font-size:12px;">'+pct(x.units,y.units)+'</span></span></div><div style="'+muted+'">'+Object.keys(x.items).length+' item(s) · value '+money(x.value)+' · last month '+fmt(y.units)+' units</div></div>'; });
     } else {
       var it = sumBy(d.cur, function(s){return s.bc;}), ks = Object.keys(it).sort(function(x,y){return it[y].units-it[x].units;}), idx = rowIdx();
       t += '<div class="divider-label">Items sold</div>';
@@ -14925,7 +14947,7 @@ function showStartupRecovery(error){
     t += '<div style="'+card+'"><div style="font-size:17px;font-weight:700;margin-bottom:8px;">'+H(r.Description||'')+'</div>';
     t += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"><span class="chip">ART CODE '+H(r.Product||'')+'</span>'+bcs.map(function(b){ return '<span class="chip">🔳 '+H(b)+'</span>'; }).join('')+'<span class="chip-accent">Stock Qty '+fmt(q)+'</span></div>';
     t += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;">'+f(bcs.length>1?'Barcodes ('+bcs.length+')':'Barcode', bcs.join(' / '))+f('Brand', r.Brand)+f('Price', pr)+f('WAC', r.WAC)+f('Party', party(r))+f('Party name', r['Party Name'])+f('GRN number', r['GRN Number'])+f('GRN date', r['GRN Date'])+f('Sale date', r['Sale Date'])+f('Age days', r['Age Days'])+'</div></div>';
-    t += btn('Open in Scan tab', 'FHLTools.openInScan(\''+H(String(r.Barcode).replace(/'/g,''))+'\')', 'btn-ghost');
+    t += btn('Open in Scan tab', 'FHLTools.openInScan(\''+jsq(String(r.Barcode))+'\')', 'btn-ghost');
     return t + '</div>';
   }
   var views = { item:itemView, supplier:supplierView, suppx:suppView, dayday:dayView, movers:moversView, brandx:brandView, pricepush:pricepushView, sync:syncView, approval:approvalView, users:usersView, audit:auditView, devices:devicesView, sales:salesView, home:home, low:lowView, price:priceView, summary:summaryView, share:shareView, scans:scansView, dups:dupsView, display:displayView, backup:backupView };
@@ -15262,7 +15284,7 @@ function showStartupRecovery(error){
     lastPending = list;
     if(!list.length){ drop('fhlApproveLogin'); return; }
     var html = '<div style="font-weight:800;font-size:18px;margin-bottom:10px;">Login approval</div>';
-    list.forEach(function(p){ html += '<div style="border:1px solid var(--border,#262B3B);border-radius:12px;padding:10px;margin-bottom:8px;"><div style="font-weight:700;">' + H(p.username) + '</div><div style="font-size:12px;color:var(--muted,#9aa3b8);margin-bottom:8px;">' + H(p.deviceName || p.deviceId || 'Unknown device') + ' · ' + new Date(p.ts).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}) + '</div><div style="display:flex;gap:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="FHLApproval.decide(\'' + H(p.id) + '\',false,\'' + H(p.username) + '\')">Deny</button><button class="btn btn-accent" style="flex:1;" onclick="FHLApproval.decide(\'' + H(p.id) + '\',true,\'' + H(p.username) + '\')">Approve</button></div></div>'; });
+    list.forEach(function(p){ html += '<div style="border:1px solid var(--border,#262B3B);border-radius:12px;padding:10px;margin-bottom:8px;"><div style="font-weight:700;">' + H(p.username) + '</div><div style="font-size:12px;color:var(--muted,#9aa3b8);margin-bottom:8px;">' + H(p.deviceName || p.deviceId || 'Unknown device') + ' · ' + new Date(p.ts).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}) + '</div><div style="display:flex;gap:8px;"><button class="btn btn-ghost" style="flex:1;" onclick="FHLApproval.decide(\'' + jsq(p.id) + '\',false,\'' + jsq(p.username) + '\')">Deny</button><button class="btn btn-accent" style="flex:1;" onclick="FHLApproval.decide(\'' + jsq(p.id) + '\',true,\'' + jsq(p.username) + '\')">Approve</button></div></div>'; });
     overlay('fhlApproveLogin', html);
   }
   function watch(){

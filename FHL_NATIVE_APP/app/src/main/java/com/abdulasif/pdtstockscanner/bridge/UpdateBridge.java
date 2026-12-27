@@ -67,6 +67,10 @@ public class UpdateBridge {
     }
 
     private void startDownload(String updateUrl, boolean installWhenComplete) {
+        if (updateUrl == null || !updateUrl.toLowerCase().startsWith("https://")) {
+            Log.w(TAG, "Refused update link that is not https");
+            return;
+        }
         Log.i(TAG, "Starting update download: " + updateUrl);
 
         Handler handler = new Handler(Looper.getMainLooper());

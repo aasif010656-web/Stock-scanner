@@ -171,7 +171,7 @@ public class AndroidNativeBridge {
             byte[] decodedBytes = Base64.decode(base64Data, Base64.DEFAULT);
             File cacheDir = activity.getExternalCacheDir();
             if (cacheDir == null) cacheDir = activity.getCacheDir();
-            File file = new File(cacheDir, fileName == null || fileName.trim().isEmpty() ? "FHL_ELECTRONICS_update.apk" : fileName);
+            File file = new File(cacheDir, safeName(fileName, "FHL_ELECTRONICS_update.apk"));
             try (FileOutputStream fos = new FileOutputStream(file)) {
                 fos.write(decodedBytes);
                 fos.flush();
@@ -180,6 +180,12 @@ public class AndroidNativeBridge {
         } catch (Exception e) {
             e.printStackTrace();
         }
+    }
+
+    /** Keeps a file name coming from the page inside our own cache folder. */
+    private static String safeName(String name, String fallback) {
+        String clean = name == null ? "" : new File(name.trim()).getName();
+        return clean.isEmpty() || clean.equals(".") || clean.equals("..") ? fallback : clean;
     }
 
     private void openInstaller(final File file) {
@@ -239,7 +245,7 @@ public class AndroidNativeBridge {
     public void shareFileWithMime(String base64Data, String fileName, String requestedMimeType) {
         try {
             byte[] decodedBytes = Base64.decode(base64Data, Base64.DEFAULT);
-            File file = new File(activity.getExternalCacheDir(), fileName);
+            File file = new File(activity.getExternalCacheDir(), safeName(fileName, "FHL_report"));
             FileOutputStream fos = new FileOutputStream(file);
             fos.write(decodedBytes);
             fos.close();
