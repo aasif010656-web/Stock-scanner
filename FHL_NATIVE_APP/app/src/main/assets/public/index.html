@@ -26,10 +26,33 @@
 })();
 </script>
 <script>
+// Release info is written by CI to Supabase and, while older apps are still in use, to Firestore too.
+// Both are read and the newer release wins, so a missed write on one side cannot hide an update.
 async function fhlReadUpdateInfo(){
-  // Release info is written by CI to Firestore and stays there; read it over the public REST API so it works on either backend.
+  const limit = function(p){ return Promise.race([p, new Promise(function(_, rej){ setTimeout(function(){ rej(new Error('update info timeout')); }, 15000); })]); };
+  const results = await Promise.allSettled([limit(fhlReadSupabaseUpdateInfo()), limit(fhlReadFirestoreUpdateInfo())]);
+  const found = results.filter(function(x){ return x.status === 'fulfilled' && x.value && x.value.version; }).map(function(x){ return x.value; });
+  if(!found.length){
+    const failed = results.find(function(x){ return x.status === 'rejected'; });
+    if(failed) throw failed.reason;
+    return { exists:false, data:function(){ return {}; } };
+  }
+  const build = function(d){ const m = String(d.releaseTag || '').match(/build[-_](\d+)/i); return m ? Number(m[1]) : 0; };
+  found.sort(function(a, b){ return compareReleaseVersions(b.version, a.version) || (build(b) - build(a)); });
+  return { exists:true, data:function(){ return found[0]; } };
+}
+async function fhlReadSupabaseUpdateInfo(){
+  if(!window.FHLSupabase) await new Promise(function(res, rej){
+    const sc = document.createElement('script'); sc.src = 'js/supabase-firestore-compat.js';
+    sc.onload = res; sc.onerror = function(){ rej(new Error('Supabase client unavailable')); };
+    document.head.appendChild(sc);
+  });
+  const row = await window.FHLSupabase.rpc('fs_get', { p:'appSettings/updateInfo' }, 15000);
+  return row ? row.data : null;
+}
+async function fhlReadFirestoreUpdateInfo(){
   const r = await fetch('https://firestore.googleapis.com/v1/projects/' + firebaseConfig.projectId + '/databases/(default)/documents/appSettings/updateInfo?key=' + encodeURIComponent(firebaseConfig.apiKey), { cache:'no-store' });
-  if(r.status === 404) return { exists:false, data:function(){ return {}; } };
+  if(r.status === 404) return null;
   if(!r.ok) throw new Error('update info HTTP ' + r.status);
   const doc = await r.json();
   function dec(v){
@@ -45,7 +68,7 @@ async function fhlReadUpdateInfo(){
     return null;
   }
   const out = {}; const fields = doc.fields || {}; Object.keys(fields).forEach(function(k){ out[k] = dec(fields[k]); });
-  return { exists:true, data:function(){ return out; } };
+  return out;
 }
 function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === 'firebase' ? 'Firebase' : 'Supabase'; }catch(e){ return 'Supabase'; } }
 </script>
@@ -7958,9 +7981,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.6';
-const UPDATE_CHECK_VERSION = '6.8.6';
-const APP_BUILD = '241';
+const APP_VERSION = '6.8.7';
+const UPDATE_CHECK_VERSION = '6.8.7';
+const APP_BUILD = '242';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){

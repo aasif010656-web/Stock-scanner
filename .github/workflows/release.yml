@@ -137,3 +137,12 @@ jobs:
         run: |
           test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
           node .github/scripts/update-firestore-release.mjs
+
+      - name: Sync release metadata to Supabase
+        env:
+          SUPABASE_URL: https://vkzylvfwbzerodqirlgb.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RELEASE_VERSION: ${{ steps.app_version.outputs.version }}
+          RELEASE_TAG: v6.1-build-${{ github.run_number }}
+          RELEASE_DOWNLOAD_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/v6.1-build-${{ github.run_number }}/app-release.apk
+        run: node .github/scripts/update-supabase-release.mjs
