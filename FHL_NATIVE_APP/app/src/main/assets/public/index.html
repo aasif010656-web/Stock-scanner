@@ -6580,13 +6580,17 @@ function loadAccessCache(){
 }
 function flushAccessQueue(){
   accessFlushChain = accessFlushChain.then(async function(){
-    while(accessQueue.length){
-      const item = accessQueue[0];
+    let next = 0;
+    while(next < accessQueue.length){
+      const item = accessQueue[next];
+      // Account changes wait for the admin: the server ignores them from anyone else.
+      const patch = item.patch || {};
+      if(serverAuth() && !isAdminUser() && (patch.users || patch.promoter || patch.appUsers || patch.userRoles)){ next++; continue; }
       const ref = item.doc === 'shared' ? fbDocRef : accessDocRef();
       if(!ref) return false;
       try{ await ref.set(item.patch, { merge:true }); }
       catch(error){ console.warn('Access change queued', error); return false; }
-      accessQueue.shift();
+      accessQueue.splice(accessQueue.indexOf(item), 1);
       persistAccess();
     }
     return true;
@@ -6659,6 +6663,7 @@ function persistSessionUser(){
 function forceSignOut(message){
   if(!state.user) return;
   endActiveSession();
+  endServerSession();
   state.user = null;
   localStorage.removeItem('app-user');
   sessionStorage.removeItem('app-user-session');
@@ -6678,7 +6683,7 @@ function enforceAccess(){
   }
   if(name === 'Asif') return;
   const rec = accessState.users[name];
-  if(rec && rec.deleted){ forceSignOut('Your account was removed by Admin'); return; }
+  if(rec && rec.deleted){ forgetOfflineUser(name); forceSignOut('Your account was removed by Admin'); return; }
   const seq = Number(accessState.promoter.logoutSeq || 0);
   if(state.sessionLogoutSeq == null){
     if(accessLoaded){ state.sessionLogoutSeq = seq; persistSessionUser(); }
@@ -7981,9 +7986,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.8.7';
-const UPDATE_CHECK_VERSION = '6.8.7';
-const APP_BUILD = '242';
+const APP_VERSION = '6.9.0';
+const UPDATE_CHECK_VERSION = '6.9.0';
+const APP_BUILD = '243';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8545,7 +8550,8 @@ async function savePasswordModal(){
   const input = document.getElementById('passwordModalInput');
   const newPass = input ? input.value : '';
   if(newPass.trim().length < 4){ showToast('Password needs at least 4 characters', true); return; }
-  state.appUsers[username] = hashPassword(newPass);
+  state.appUsers[username] = hashPassword(newPass.trim());
+  updateOfflinePassword(username, state.appUsers[username]);
   addAuditLog('Password Changed', 'Changed password for user ' + username);
   closeActionModal();
   const userCloudSynced = await syncUsersToCloud([username]);
@@ -10326,10 +10332,143 @@ function noteLoginResult(ok){
   }catch(e){}
 }
 
+// ---- Server login (Supabase). The database checks the password and limits guessing; this phone only keeps
+// a salted hash of accounts that signed in here, so the same people can still open the app without internet.
+const OFFLINE_USERS_KEY = 'fhl_offline_users';
+function serverAuth(){
+  const sb = window.FHLSupabase;
+  return (sb && sb.getToken && fhlBackendName() === 'Supabase') ? sb : null;
+}
+function offlineUsers(){ try{ return JSON.parse(localStorage.getItem(OFFLINE_USERS_KEY) || '{}') || {}; }catch(e){ return {}; } }
+function saveOfflineUsers(list){ try{ localStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(list)); }catch(e){} }
+function rememberOfflineUser(info, password, needsApproval){
+  const list = offlineUsers();
+  list[info.username.toLowerCase()] = { name:info.username, pw:hashPassword(password), role:info.role, partyCodes:info.partyCodes || [], brandCodes:info.brandCodes || [], needsApproval:!!needsApproval };
+  saveOfflineUsers(list);
+}
+function forgetOfflineUser(name){
+  const list = offlineUsers();
+  delete list[String(name || '').toLowerCase()];
+  saveOfflineUsers(list);
+}
+function updateOfflinePassword(name, hash){
+  const list = offlineUsers(), key = String(name || '').toLowerCase();
+  if(list[key]){ list[key].pw = hash; saveOfflineUsers(list); }
+}
+// Admin password check for dangerous actions. After the database lock only this phone's own copy can match.
+function checkAdminPassword(entered){
+  const stored = String((state.appUsers || {}).Asif || ''), local = offlineUsers().asif;
+  return !!((stored && verifyPassword(stored, entered)) || (local && verifyPassword(local.pw, entered)));
+}
+
+let loginBusy = false, pendingServerLogin = null;
 function login(username, password, remember){
   username = (username||'').trim();
   password = (password||'').trim();
   if(!username || !password){ showToast('Enter username and password', true); return; }
+  if(serverAuth()) return serverLogin(username, password, remember);
+  return localLogin(username, password, remember);
+}
+function serverLoginRequest(username, password, sid, requestId){
+  return serverAuth().rpc('app_login', { username:username, password:password, device_id:state.deviceId || '', device_name:state.deviceName || '', client_sid:sid, request_id:requestId || null }, 15000);
+}
+async function serverLogin(username, password, remember){
+  if(loginBusy) return;
+  loginBusy = true;
+  const sid = makeSessionToken();
+  let res;
+  try{ res = await serverLoginRequest(username, password, sid); }
+  catch(error){
+    loginBusy = false;
+    if(error.code === 'no-function') return localLogin(username, password, remember);
+    if(error.offline) return offlineLogin(username, password, remember);
+    showToast('Login server problem. Try again in a moment.', true);
+    return;
+  }
+  loginBusy = false;
+  const finish = function(result, neededApproval){
+    pendingServerLogin = null;
+    serverAuth().setToken(result.token, remember);
+    noteLoginResult(true);
+    if(!result.adminCheckIn) rememberOfflineUser(result, password, neededApproval);
+    completeLogin(result, remember, !!result.adminCheckIn, sid);
+  };
+  if(res.ok) return finish(res, false);
+  if(res.status === 'pending'){
+    window.FHLApproval.waitServer(username, res, function(){ return serverLoginRequest(username, password, sid, res.requestId); }, function(result){ finish(result, true); });
+    return;
+  }
+  serverLoginRefused(username, res);
+}
+function serverLoginRefused(username, res){
+  if(res.error === 'locked'){ showToast('Too many wrong passwords. Try again in ' + (res.wait > 90 ? Math.ceil(res.wait / 60) + ' min.' : res.wait + 's.'), true); return; }
+  if(res.error === 'app_locked'){ showToast('🔒 Login is locked by admin. Promoters cannot login right now.', true); return; }
+  if(res.status === 'denied'){ showToast('Admin denied this login', true); return; }
+  if(res.status === 'expired'){ showToast('Admin did not approve in time. Try again.', true); return; }
+  forgetOfflineUser(username);
+  showToast('Invalid credentials', true);
+  logFailedLogin(username);
+}
+function logFailedLogin(username){
+  try{
+    const nowTs = Date.now();
+    if(nowTs - (state._lastFailedLoginLog || 0) > 20000){ state._lastFailedLoginLog = nowTs; addAuditLog('Login Failed', 'Wrong username or password for "' + String(username || '').trim().slice(0, 40) + '"'); }
+  }catch(e){}
+}
+function offlineLogin(username, password, remember){
+  const wait = loginWaitSeconds();
+  if(wait){ showToast('Too many wrong passwords. Try again in ' + wait + 's.', true); return; }
+  const list = offlineUsers(), entry = list[username.toLowerCase()];
+  if(!entry){ showToast('Cannot reach the server. The first login on this phone needs internet.', true); return; }
+  let adminOverride = false;
+  if(!verifyPassword(entry.pw, password)){
+    adminOverride = entry.name !== 'Asif' && !!list.asif && verifyPassword(list.asif.pw, password);
+    if(!adminOverride){ noteLoginResult(false); showToast('Invalid credentials', true); return; }
+  }
+  if(entry.needsApproval && !adminOverride){ showToast('Admin approval needs internet. Connect and try again.', true); return; }
+  noteLoginResult(true);
+  serverAuth().setToken('');
+  // Kept in memory only, to sign in to the server when the internet comes back.
+  pendingServerLogin = { username:username, password:password, remember:remember };
+  completeLogin({ username:entry.name, role:entry.role, partyCodes:entry.partyCodes, brandCodes:entry.brandCodes }, remember, adminOverride, makeSessionToken());
+}
+// Signs in to the server after an offline login, or asks for a fresh login when this phone has no session.
+let checkingServerSession = false;
+async function ensureServerSession(){
+  const sb = serverAuth();
+  if(!sb || !state.user || sb.getToken() || checkingServerSession || navigator.onLine === false) return;
+  checkingServerSession = true;
+  try{
+    const pending = pendingServerLogin;
+    if(pending){
+      const res = await serverLoginRequest(pending.username, pending.password, state.sessionToken);
+      if(res.ok && state.user && state.user.username === res.username){
+        sb.setToken(res.token, pending.remember); pendingServerLogin = null; syncActiveSession();
+      } else if(!res.ok){
+        pendingServerLogin = null; forceSignOut('Please log in again');
+      }
+    } else {
+      await sb.rpc('app_session', { t:'' }, 15000); // fails when the server has no login yet: stay signed in
+      if(state.user && !sb.getToken()) forceSignOut('Please log in once again to keep syncing');
+    }
+  }catch(e){}
+  finally{ checkingServerSession = false; }
+}
+function endServerSession(){
+  const sb = serverAuth();
+  pendingServerLogin = null;
+  if(!sb) return;
+  const token = sb.getToken();
+  if(!token) return;
+  sb.setToken('');
+  sb.rpc('app_logout', { t:token }, 15000).catch(function(){});
+}
+window.addEventListener('fhl-auth-required', function(){ forceSignOut('Please log in again'); });
+window.addEventListener('online', function(){ setTimeout(ensureServerSession, 1500); });
+setInterval(ensureServerSession, 30000);
+
+// Signs in from the lists on this phone (Firebase backend, or a database without server login).
+function localLogin(username, password, remember){
   const wait = loginWaitSeconds();
   if(wait){ showToast('Too many wrong passwords. Try again in ' + wait + 's.', true); return; }
   const users = state.appUsers || {};
@@ -10340,41 +10479,43 @@ function login(username, password, remember){
   // It skips approval and the login lock.
   const loginKey = foundKey;
   if(foundKey && (adminOverride || verifyPassword(users[foundKey], password))){
-  noteLoginResult(true);
-  const roleOfFinder = (loginKey === 'Asif') ? 'admin' : ((state.userRoles && state.userRoles[loginKey] && state.userRoles[loginKey].role) ? state.userRoles[loginKey].role : 'staff');
-  if(state.appLocked && normalizeRoleKey(roleOfFinder) === 'promoter' && !adminOverride){ showToast('🔒 Login is locked by admin. Promoters cannot login right now.', true); return; }
+    noteLoginResult(true);
+    const roleOfFinder = (loginKey === 'Asif') ? 'admin' : ((state.userRoles && state.userRoles[loginKey] && state.userRoles[loginKey].role) ? state.userRoles[loginKey].role : 'staff');
+    if(state.appLocked && normalizeRoleKey(roleOfFinder) === 'promoter' && !adminOverride){ showToast('🔒 Login is locked by admin. Promoters cannot login right now.', true); return; }
     const realName = loginKey;
     const roleInfo = (state.userRoles && state.userRoles[realName]) ? state.userRoles[realName] : null;
     const role = realName === 'Asif' ? 'admin' : normalizeRoleKey(roleInfo && roleInfo.role ? roleInfo.role : 'staff');
     const partyCodes = (roleInfo && Array.isArray(roleInfo.partyCodes)) ? roleInfo.partyCodes : [];
     const brandCodes = (roleInfo && Array.isArray(roleInfo.brandCodes)) ? roleInfo.brandCodes : [];
     if(realName !== 'Asif' && window.FHLApproval && !state._approvedLogin && !adminOverride){
-      window.FHLApproval.request(realName, function(){ state._approvedLogin = true; try{ login(username, password, remember); } finally { state._approvedLogin = false; } });
+      window.FHLApproval.request(realName, function(){ state._approvedLogin = true; try{ localLogin(username, password, remember); } finally { state._approvedLogin = false; } });
       return;
     }
-    state.user = { username: realName, role: role, partyCodes: partyCodes, brandCodes: brandCodes };
-    state.sessionToken = makeSessionToken();
-    state.sessionLoginTs = Date.now();
-    state.sessionLogoutSeq = accessLoaded ? Number(accessState.promoter.logoutSeq || 0) : null;
-    if(state.user.role === 'admin') {
-      state.operatorName = 'Asif';
-      localStorage.setItem('operator-name', 'Asif');
-    }
-    loadWebsiteNotificationsForUser();
-    saveLoginSession(remember);
-    startSessionHeartbeat();
-    if(role !== 'admin' && !adminOverride) addAppNotification({ id:'active-' + state.sessionToken, audience:'admin', title:'User active', message:realName + ' is active on ' + (state.deviceName || 'a device') + '.' });
-    addAuditLog(adminOverride ? 'Admin Login As User' : 'Login', adminOverride ? 'Admin opened ' + realName + ' (admin check-in)' : 'User ' + realName + ' logged in');
-    updateHeaderSub();
-    render();
+    completeLogin({ username:realName, role:role, partyCodes:partyCodes, brandCodes:brandCodes }, remember, adminOverride, makeSessionToken());
   } else {
     noteLoginResult(false);
     showToast("Invalid credentials", true);
-    try{
-      const nowTs = Date.now();
-      if(nowTs - (state._lastFailedLoginLog || 0) > 20000){ state._lastFailedLoginLog = nowTs; addAuditLog('Login Failed', 'Wrong username or password for "' + String(username || '').trim().slice(0, 40) + '"'); }
-    }catch(e){}
+    logFailedLogin(username);
   }
+}
+function completeLogin(info, remember, adminOverride, sid){
+  const realName = info.username;
+  const role = realName === 'Asif' ? 'admin' : normalizeRoleKey(info.role || 'staff');
+  state.user = { username: realName, role: role, partyCodes: (info.partyCodes || []).slice(), brandCodes: (info.brandCodes || []).slice() };
+  state.sessionToken = sid;
+  state.sessionLoginTs = Date.now();
+  state.sessionLogoutSeq = accessLoaded ? Number(accessState.promoter.logoutSeq || 0) : null;
+  if(state.user.role === 'admin') {
+    state.operatorName = 'Asif';
+    localStorage.setItem('operator-name', 'Asif');
+  }
+  loadWebsiteNotificationsForUser();
+  saveLoginSession(remember);
+  startSessionHeartbeat();
+  if(role !== 'admin' && !adminOverride) addAppNotification({ id:'active-' + state.sessionToken, audience:'admin', title:'User active', message:realName + ' is active on ' + (state.deviceName || 'a device') + '.' });
+  addAuditLog(adminOverride ? 'Admin Login As User' : 'Login', adminOverride ? 'Admin opened ' + realName + ' (admin check-in)' : 'User ' + realName + ' logged in');
+  updateHeaderSub();
+  render();
 }
 function cancelHardResetPasswordPrompt(){
   const resolve = state._hardResetPasswordResolve;
@@ -10385,8 +10526,7 @@ function cancelHardResetPasswordPrompt(){
 function confirmHardResetPassword(){
   const input = document.getElementById('hardResetPasswordInput');
   const entered = input ? String(input.value || '') : '';
-  const expected = String((state.appUsers || {}).Asif || '');
-  if(!expected || !verifyPassword(expected, entered)){
+  if(!checkAdminPassword(entered)){
     showToast('Administrator password is incorrect.', true);
     if(input){ input.focus(); input.select(); }
     return;
@@ -10505,8 +10645,7 @@ function openPromoterSecurityPassword(action, onVerified){
 }
 function confirmPromoterSecurityPassword(){
   const input = document.getElementById('promoterSecurityPasswordInput');
-  const expected = String((state.appUsers || {}).Asif || '');
-  if(!expected || !input || !verifyPassword(expected, String(input.value || ''))){
+  if(!input || !checkAdminPassword(String(input.value || ''))){
     showToast('Administrator password is incorrect.', true);
     if(input){ input.focus(); input.select(); }
     return;
@@ -10549,6 +10688,7 @@ function endActiveSession(){
 function logout(){
   addAuditLog('Logout', 'User logged out');
   endActiveSession();
+  endServerSession();
   state.user = null;
   localStorage.removeItem('app-user');
   sessionStorage.removeItem('app-user-session');
@@ -12911,6 +13051,7 @@ async function saveUser(){
   if(!state.appUsers[u] && (u.length > 40 || /[<>"'`\\]/.test(u))){ showToast('Username: up to 40 letters, without < > " \' ` \\', true); return; }
   if(p.length < 4){ showToast('Password needs at least 4 characters', true); return; }
   state.appUsers[u] = hashPassword(p);
+  updateOfflinePassword(u, state.appUsers[u]);
   if(u === 'Asif'){
     // Primary admin role can't be changed away from admin
   } else {
@@ -12930,6 +13071,7 @@ async function deleteUser(u){
   if(!(await appConfirm('Delete user ' + u + '?', 'Delete User'))) return;
   delete state.appUsers[u];
   if(state.userRoles) delete state.userRoles[u];
+  forgetOfflineUser(u);
   addAuditLog('User Deleted', 'Deleted user ' + u);
   const userCloudSynced = await syncUsersToCloud([u]);
   openUserManagementWindow(); render();
@@ -14446,6 +14588,7 @@ function showStartupRecovery(error){
     if(state.user && state.user.username === 'Asif') state.operatorName = 'Asif';
     initFirebase();
     render();
+    ensureServerSession();
     await loadStorage();
     // Website intentionally has no app-update UI; native Android retains its own update flow.
   }catch(error){
@@ -15286,7 +15429,7 @@ function showStartupRecovery(error){
       r.set(w, {merge:true}).then(function(){
         pushAdmin(cfg.topic, username, state.deviceName || '');
         window.__fhlCancelApproval = function(){ cleanup(); showToast('Login cancelled'); };
-        overlay('fhlWaitApproval', '<div style="font-weight:800;font-size:18px;margin-bottom:8px;">Waiting for admin approval</div><div style="font-size:13px;line-height:1.5;color:var(--muted,#9aa3b8);margin-bottom:14px;">Asif has to approve this login (' + H(username) + '). Keep this screen open. It expires in 3 minutes.</div><button class="btn btn-ghost" style="width:100%;" onclick="window.__fhlCancelApproval()">Cancel</button>');
+        waitScreen(username);
         unsub = r.onSnapshot(function(doc){
           if(done) return; var me = ((doc.data()||{}).loginRequests || {})[id]; if(!me) return;
           if(me.status === 'approved'){ cleanup(); go(); }
@@ -15295,6 +15438,31 @@ function showStartupRecovery(error){
         timer = setTimeout(function(){ if(!done){ cleanup(); showToast('Admin did not approve in time. Try again.', true); } }, TTL);
       }).catch(function(){ failOpen('request write failed'); });
     }).catch(function(){ failOpen('settings read failed'); });
+  }
+
+  // Server login: the server made the request and checks the decision; this only shows the wait and asks again.
+  function waitServer(username, first, poll, onApproved){
+    var done = false, timer = null, deadline = Date.now() + TTL;
+    function cleanup(){ done = true; clearTimeout(timer); drop('fhlWaitApproval'); }
+    function again(){
+      if(done) return;
+      if(Date.now() > deadline){ cleanup(); showToast('Admin did not approve in time. Try again.', true); return; }
+      timer = setTimeout(function(){
+        poll().then(function(res){
+          if(done) return;
+          if(res.ok){ cleanup(); onApproved(res); }
+          else if(res.status === 'pending') again();
+          else { cleanup(); serverLoginRefused(username, res); }
+        }, function(){ again(); });
+      }, 3000);
+    }
+    pushAdmin(first.topic, username, state.deviceName || '');
+    window.__fhlCancelApproval = function(){ cleanup(); showToast('Login cancelled'); };
+    waitScreen(username);
+    again();
+  }
+  function waitScreen(username){
+    overlay('fhlWaitApproval', '<div style="font-weight:800;font-size:18px;margin-bottom:8px;">Waiting for admin approval</div><div style="font-size:13px;line-height:1.5;color:var(--muted,#9aa3b8);margin-bottom:14px;">Asif has to approve this login (' + H(username) + '). Keep this screen open. It expires in 3 minutes.</div><button class="btn btn-ghost" style="width:100%;" onclick="window.__fhlCancelApproval()">Cancel</button>');
   }
 
   function decide(id, ok, username){
@@ -15329,7 +15497,7 @@ function showStartupRecovery(error){
     }, function(){});
   }
   setInterval(watch, 2500);
-  window.FHLApproval = { request: request, decide: decide, getEnabled: getEnabled, getConfig: getConfig, setEnabled: setEnabled, setTopic: setTopic, newTopic: newTopic };
+  window.FHLApproval = { request: request, waitServer: waitServer, decide: decide, getEnabled: getEnabled, getConfig: getConfig, setEnabled: setEnabled, setTopic: setTopic, newTopic: newTopic };
 })();
 
 </script>

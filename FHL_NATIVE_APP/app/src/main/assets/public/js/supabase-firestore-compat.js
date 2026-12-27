@@ -9,7 +9,32 @@
   var POLL_MS = 5000;
   var DELETE_MARK = { '__fs_delete__': true };
 
+  // Signed-in session: every data call is sent through `fhl` with the token the server gave at login.
+  var TOKEN_KEY = 'fhl_token';
+  var DATA_CALLS = { fs_get:1, fs_get_if_changed:1, fs_list:1, fs_set:1, fs_update:1, fs_delete:1, fs_commit:1, brands_search:1 };
+  var memoryToken = '';
+  function getToken(){
+    try{ return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || memoryToken; }catch(e){ return memoryToken; }
+  }
+  function setToken(token, remember){
+    memoryToken = token || '';
+    try{ localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY); }catch(e){}
+    if(token){ try{ (remember ? localStorage : sessionStorage).setItem(TOKEN_KEY, token); }catch(e){} }
+  }
   function rpc(name, args, timeoutMs){
+    var token = getToken();
+    var publicDoc = args && typeof args.p === 'string' && args.p.indexOf('appSettings/') === 0;
+    if(!token || !DATA_CALLS[name] || publicDoc) return send(name, args, timeoutMs);
+    return send('fhl', { t: token, f: name, a: args }, timeoutMs).catch(function(err){
+      if(/AUTH_REQUIRED/.test(err.message) && getToken() === token){
+        setToken('');
+        try{ window.dispatchEvent(new Event('fhl-auth-required')); }catch(e){}
+      }
+      throw err;
+    });
+  }
+
+  function send(name, args, timeoutMs){
     var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var timer = ctl ? setTimeout(function(){ ctl.abort(); }, timeoutMs || 60000) : null;
     return fetch(SB_URL + '/rest/v1/rpc/' + name, {
@@ -25,7 +50,8 @@
         if(!res.ok){
           var msg = (body && (body.message || body.error)) || ('HTTP ' + res.status);
           var err = new Error(String(msg)); try{ window.FHLSupabase.lastError = name + ': ' + msg; }catch(x){}
-          err.code = /NOT_FOUND/.test(msg) ? 'not-found' : 'unavailable';
+          // PGRST202: the database does not have this function (server login not set up yet)
+          err.code = /NOT_FOUND/.test(msg) ? 'not-found' : (body && body.code === 'PGRST202') ? 'no-function' : 'unavailable';
           throw err;
         }
         return body;
@@ -34,6 +60,7 @@
       if(timer) clearTimeout(timer);
       var err = new Error(e && e.name === 'AbortError' ? 'timeout' : (e && e.message) || 'network error');
       err.code = 'unavailable';
+      err.offline = true;
       throw err;
     });
   }
@@ -268,7 +295,7 @@
     if(shim) window.firebase = shim;
     return window.__fhlRealFirebase;
   }
-  window.FHLSupabase = { makeFirebase: makeFirebase, migrateFromFirebase: migrateFromFirebase, loadFirebaseSdk: loadFirebaseSdk, rpc: rpc, url: SB_URL };
+  window.FHLSupabase = { makeFirebase: makeFirebase, migrateFromFirebase: migrateFromFirebase, loadFirebaseSdk: loadFirebaseSdk, rpc: rpc, url: SB_URL, getToken: getToken, setToken: setToken };
   var useSb;
   useSb = true; try{ useSb = localStorage.getItem('fhl_backend') !== 'firebase'; }catch(e){}
   if(useSb || window.__FHL_FORCE_SUPABASE__) window.firebase = makeFirebase();
