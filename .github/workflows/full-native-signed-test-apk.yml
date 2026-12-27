@@ -1,0 +1,160 @@
+name: Full Native Signed Test APK (Artifact Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_DIR: FHL_NATIVE_APP
+
+jobs:
+  build-signed-test-artifact:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout full-native source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android platform and build tools
+        run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Validate signing secrets and decode original keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::Missing ANDROID_KEY_ALIAS"; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::Missing ANDROID_KEY_PASSWORD"; exit 1; }
+          if [ "$ANDROID_KEY_ALIAS" != "pdt_key" ]; then
+            echo "::error::ANDROID_KEY_ALIAS must be pdt_key (refusing to sign with unexpected alias)."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/fhl-signed-test.keystore"
+          test -s "$RUNNER_TEMP/fhl-signed-test.keystore"
+          keytool -list \
+            -keystore "$RUNNER_TEMP/fhl-signed-test.keystore" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -alias pdt_key >/dev/null || {
+            echo "::error::Decoded keystore does not contain alias pdt_key or password is invalid."
+            exit 1
+          }
+          echo "Keystore validated: alias pdt_key present."
+
+      - name: Read app version
+        id: app_version
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/versionName[[:space:]]+"/{print $2; exit}' app/build.gradle)
+          code=$(awk '/versionCode[[:space:]]+[0-9]+/{print $2; exit}' app/build.gradle)
+          test -n "$version"
+          test -n "$code"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed native release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/fhl-signed-test.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          for attempt in 1 2 3; do
+            if ./gradlew clean assembleRelease --no-daemon --stacktrace; then exit 0; fi
+            echo "Gradle build failed (attempt $attempt of 3)"
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 45)); fi
+          done
+          exit 1
+
+      - name: Verify APK signature, package metadata, and zero WebView assets
+        id: verify_apk
+        run: |
+          set -euo pipefail
+          SRC_APK="FHL_NATIVE_APP/app/build/outputs/apk/release/app-release.apk"
+          test -s "$SRC_APK"
+          BUILD_TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/34.0.0"
+          "$BUILD_TOOLS/apksigner" verify "$SRC_APK"
+          CERT_INFO=$("$BUILD_TOOLS/apksigner" verify --print-certs "$SRC_APK")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "Android Debug"; then
+            echo "::error::APK is debug-signed! Refusing to upload artifact."
+            exit 1
+          fi
+          "$BUILD_TOOLS/aapt" dump badging "$SRC_APK" | head -n 5
+
+          STAGE="$RUNNER_TEMP/signed-test-artifact"
+          rm -rf "$STAGE" && mkdir -p "$STAGE"
+          APK_NAME="FHL_ELECTRONICS-v${{ steps.app_version.outputs.version }}-b${{ steps.app_version.outputs.code }}-full-native-signed-test.apk"
+          cp "$SRC_APK" "$STAGE/$APK_NAME"
+
+          (cd "$STAGE" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+          CERT_DN=$(echo "$CERT_INFO" | awk '/Signer #1 certificate DN:/{print; exit}')
+          CERT_SHA=$(echo "$CERT_INFO" | awk '/Signer #1 certificate SHA-256 digest:/{print; exit}')
+          SIZE_BYTES=$(stat -c%s "$STAGE/$APK_NAME")
+          cat > "$STAGE/build-info.txt" <<EOF
+          artifact_type=internal-signed-test-only
+          branch=${{ github.ref_name }}
+          commit=${{ github.sha }}
+          run_id=${{ github.run_id }}
+          run_number=${{ github.run_number }}
+          apk_file=$APK_NAME
+          size_bytes=$SIZE_BYTES
+          version_name=${{ steps.app_version.outputs.version }}
+          version_code=${{ steps.app_version.outputs.code }}
+          key_alias=pdt_key
+          $CERT_DN
+          $CERT_SHA
+          published_release=false
+          deployed_firebase_supabase=false
+          EOF
+
+          python3 - "$STAGE/$APK_NAME" <<'PY'
+          import sys, zipfile
+          apk = sys.argv[1]
+          with zipfile.ZipFile(apk) as z:
+              web = [n for n in z.namelist() if any(n.endswith(ext) for ext in (".html",".htm",".js",".css")) or "capacitor" in n.lower() or "cordova" in n.lower()]
+              assets = [n for n in z.namelist() if n.startswith("assets/")]
+              print("Assets:", assets)
+              print("Web/HTML/JS/CSS/Capacitor/Cordova:", web)
+              if web:
+                  raise SystemExit("Unexpected web/HTML/JS assets found in native APK!")
+          PY
+
+          echo "artifact_name=FHL_ELECTRONICS-v${{ steps.app_version.outputs.version }}-b${{ steps.app_version.outputs.code }}-full-native-signed-test" >> "$GITHUB_OUTPUT"
+          cat "$STAGE/SHA256SUMS.txt"
+          cat "$STAGE/build-info.txt"
+
+      - name: Upload signed test APK artifact only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.verify_apk.outputs.artifact_name }}
+          path: ${{ runner.temp }}/signed-test-artifact/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fhl-signed-test.keystore"
