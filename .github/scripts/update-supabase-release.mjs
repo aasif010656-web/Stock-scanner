@@ -30,7 +30,8 @@ const response = await fetch(`${url}/rest/v1/fs_docs?on_conflict=path`, {
   method: "POST",
   headers: {
     apikey: key,
-    authorization: `Bearer ${key}`,
+    // New "sb_secret_" keys go in apikey only; the older JWT service_role key also needs Authorization.
+    ...(key.startsWith("sb_") ? {} : { authorization: `Bearer ${key}` }),
     "content-type": "application/json",
     prefer: "resolution=merge-duplicates,return=minimal",
   },
