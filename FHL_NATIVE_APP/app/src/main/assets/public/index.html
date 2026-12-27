@@ -10432,7 +10432,7 @@ function offlineLogin(username, password, remember){
   pendingServerLogin = { username:username, password:password, remember:remember };
   completeLogin({ username:entry.name, role:entry.role, partyCodes:entry.partyCodes, brandCodes:entry.brandCodes }, remember, adminOverride, makeSessionToken());
 }
-// Signs in to the server after an offline login, or asks for a fresh login when this phone has no session.
+// Signs in to the server after an offline login, or asks for a fresh login once the database is locked.
 let checkingServerSession = false;
 async function ensureServerSession(){
   const sb = serverAuth();
@@ -10448,10 +10448,12 @@ async function ensureServerSession(){
         pendingServerLogin = null; forceSignOut('Please log in again');
       }
     } else {
-      await sb.rpc('app_session', { t:'' }, 15000); // fails when the server has no login yet: stay signed in
-      if(state.user && !sb.getToken()) forceSignOut('Please log in once again to keep syncing');
+      // Signed in before this version: stay signed in. Only a locked database refuses this read.
+      await sb.rpc('fs_get', { p:'stockScannerApp/sharedData/control/access' }, 15000);
     }
-  }catch(e){}
+  }catch(error){
+    if(/path not allowed/.test(error.message) && state.user && !sb.getToken()) forceSignOut('Please log in once again to keep syncing');
+  }
   finally{ checkingServerSession = false; }
 }
 function endServerSession(){
