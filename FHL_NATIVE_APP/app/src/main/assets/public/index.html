@@ -6476,6 +6476,40 @@ async function cleanupPreviousStockMovementVersion(previousRoot, activeVersion){
     await runBrandsBatched(deletions, 6);
   }catch(e){ console.warn('Old Stock Movement version cleanup will be retried later', e); }
 }
+// Imports used to leave old versions behind: two uploads running together each publish one, and only the
+// version they both replaced gets removed; an upload cut off half way also stays. That filled the database.
+// After a successful upload, remove versions nobody points to that are more than a day old.
+const CLOUD_VERSION_KEEP_MS = 24 * 60 * 60 * 1000;
+const CLOUD_VERSION_SWEEP_LIMIT = 5;
+let cloudVersionSweepRunning = {};
+async function sweepOldCloudVersions(kind){
+  const rootRef = kind === 'brands' ? fbBrandsDocRef : fbStockMovementDocRef;
+  const versionsRef = kind === 'brands' ? fbBrandsVersionsRef : fbStockMovementVersionsRef;
+  if(!rootRef || !versionsRef || cloudVersionSweepRunning[kind]) return;
+  cloudVersionSweepRunning[kind] = true;
+  try{
+    const list = await versionsRef.get();
+    // Read the root after the list, so a version published in between is kept.
+    const root = await rootRef.get({source:'server'});
+    const rootData = root.exists ? (root.data() || {}) : {};
+    if(!rootData.activeVersion) return;
+    const keep = [rootData.activeVersion, rootData.backupVersion, rootData.previousActiveVersion].map(function(v){ return String(v || ''); });
+    const cutoff = Date.now() - CLOUD_VERSION_KEEP_MS;
+    const old = list.docs.filter(function(doc){
+      const updatedAt = Number((doc.data() || {}).updatedAt || 0);
+      return keep.indexOf(String(doc.id)) < 0 && updatedAt > 0 && updatedAt < cutoff;
+    }).slice(0, CLOUD_VERSION_SWEEP_LIMIT);
+    for(const doc of old){
+      if(kind === 'brands'){ await deleteBrandsVersionById(doc.id); continue; }
+      const version = versionsRef.doc(String(doc.id));
+      const deletions = [];
+      for(let index=0; index<Number((doc.data() || {}).chunkCount || 0); index++) deletions.push(function(){ return version.collection('chunks').doc(brandsChunkId('movements', index)).delete(); });
+      await runBrandsBatched(deletions, 6);
+      await version.delete();
+    }
+  }catch(e){ console.warn('Old cloud versions will be removed later', e); }
+  finally{ cloudVersionSweepRunning[kind] = false; }
+}
 async function syncStockMovementsToCloudCore(){
   if(!fbReady || !fbStockMovementDocRef || !fbStockMovementVersionsRef) return false;
   const rootSnap = await fbStockMovementDocRef.get({source:'server'});
@@ -6502,6 +6536,7 @@ async function syncStockMovementsToCloudCore(){
   try{ localStorage.setItem('stock-movements-cache', JSON.stringify(state.stockMovements)); }catch(e){}
   clearStockMovementCloudPending();
   cleanupPreviousStockMovementVersion(previousRoot, versionId);
+  sweepOldCloudVersions('movements');
   return true;
 }
 async function syncStockMovementsToCloud(){
@@ -6954,6 +6989,7 @@ async function syncBrandsStateToCloudCore(){
   }else{
     cleanupPreviousBrandsVersion(previousRoot, versionId);
   }
+  sweepOldCloudVersions('brands');
   return true;
 }
 async function deleteBrandsVersionById(versionId){
@@ -7986,9 +8022,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.9.0';
-const UPDATE_CHECK_VERSION = '6.9.0';
-const APP_BUILD = '243';
+const APP_VERSION = '6.9.1';
+const UPDATE_CHECK_VERSION = '6.9.1';
+const APP_BUILD = '244';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
