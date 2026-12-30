@@ -5661,6 +5661,98 @@ function findReplacedBarcodes(sets, links){
   });
   return out;
 }
+// ---------- One product, several barcodes ----------
+// Same article code, description, GRN number and GRN date = one product. Its stock is what the
+// latest file says; its other barcodes stay on it so that they still scan.
+function sameProductKey(code, description, grnNumber, grnDate){
+  const c = String(code || '').trim(), d = String(description || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const g = String(grnNumber || '').trim(), t = String(grnDate || '').trim();
+  if(!c || !d || !g || /^0+$/.test(g) || !t) return '';
+  return [c, d, g, importedDateMillis(t) || t.toUpperCase()].join('|');
+}
+function barcodeHasStock(key){ return !!key && stockOverrideSpellings(key).length > 0; }
+function findSameProductGroups(rows){
+  const listed = new Set(), groups = new Map();
+  (rows || []).forEach(function(r){
+    const barcode = normalizeBarcode13(pick(r, ['Barcode','barcode','BARCODE']));
+    const key = normalizedOverrideBarcode(barcode);
+    if(!key) return;
+    listed.add(key);
+    const product = sameProductKey(pick(r, ['Code','ART CODE','code']), pick(r, ['Description','description']), pick(r, ['GRN Number','GRN','grn']), pick(r, ['GRN Date','grn date']));
+    if(!product) return;
+    if(!groups.has(product)) groups.set(product, { codes: new Map(), qtys: new Map() });
+    const group = groups.get(product);
+    group.codes.set(key, barcode);
+    const qty = pick(r, ['Stock Qty','Quantity','Qty','stock qty','quantity','qty']);
+    if(qty !== '') group.qtys.set(key, parseFloat(String(qty).replace(/,/g, '')) || 0);
+  });
+  // Barcodes the app holds stock on that the file no longer lists, but that belong to one of these products.
+  ALL_ROWS.concat(customProducts || []).forEach(function(row){
+    if(!row || row.SL === 'HIDDEN-MARKER') return;
+    [row.Barcode].concat(row._extraBarcodes || []).forEach(function(barcode){
+      const key = normalizedOverrideBarcode(barcode);
+      if(!key || listed.has(key) || !barcodeHasStock(key)) return;
+      const f = Object.assign({}, row, productFieldOverrides[key] || {});
+      const group = groups.get(sameProductKey(f.Product, f.Description, f['GRN Number'], f['GRN Date']));
+      if(group && !group.codes.has(key)) group.codes.set(key, normalizeBarcode13(barcode));
+    });
+  });
+  const out = [];
+  groups.forEach(function(group){
+    if(group.codes.size < 2 || !group.qtys.size) return;
+    // Rows repeating one figure are the same pieces (100 + 100 = 100); different figures add up.
+    const figures = Array.from(group.qtys.values()).filter(function(q){ return q !== 0; });
+    const qty = figures.length === 0 ? 0 : (figures.every(function(q){ return q === figures[0]; }) ? figures[0] : figures.reduce(function(a, b){ return a + b; }, 0));
+    let primary = '';
+    group.qtys.forEach(function(q, k){ if(!primary || Math.abs(q) > Math.abs(group.qtys.get(primary))) primary = k; });
+    out.push({ codes: group.codes, primary: primary, qty: qty });
+  });
+  return out;
+}
+// Stock a product had before this import: its main file barcode, else the largest of its barcodes.
+function productStockBefore(group){
+  if(barcodeHasStock(group.primary)) return qtyForBarcode(group.codes.get(group.primary), null, false);
+  const values = Array.from(group.codes.keys()).filter(barcodeHasStock).map(function(k){ return qtyForBarcode(group.codes.get(k), null, false); });
+  return values.length ? Math.max.apply(null, values) : null;
+}
+function mergeSameProductGroups(groups, createdSLs, fileName){
+  const keyOf = normalizedOverrideBarcode;
+  groups.forEach(function(group){
+    const codes = group.codes, primary = codes.get(group.primary);
+    const live = function(p){ return p && !p._hidden && p.SL !== 'HIDDEN-MARKER'; };
+    const own = customProducts.filter(function(p){ return live(p) && codes.has(keyOf(p.Barcode)); });
+    const rank = function(p){ return (String(p.SL).indexOf('~') < 0 ? 0 : 4) + (createdSLs.has(p.SL) ? 2 : 0) + (keyOf(p.Barcode) === group.primary ? 0 : 1); };
+    let target = own.slice().sort(function(a, b){ return rank(a) - rank(b); })[0]
+      || customProducts.find(function(p){ return live(p) && !barcodeHasStock(keyOf(p.Barcode)) && (p._extraBarcodes || []).some(function(b){ return codes.has(keyOf(b)); }); });
+    if(!target){
+      // Only catalogue rows so far: the edited copy of one of them holds the barcodes.
+      const base = ALL_ROWS.find(function(r){ return codes.has(keyOf(r.Barcode)); });
+      if(!base) return;
+      target = Object.assign({}, base, { SL: 'EDIT-' + base.SL });
+      delete target._hidden;
+      customProducts.push(target);
+    }
+    const extras = new Map();
+    const keep = function(b){ const k = keyOf(b); if(k && !extras.has(k)) extras.set(k, normalizeBarcode13(b)); };
+    [target.Barcode].concat(target._extraBarcodes || []).forEach(keep);
+    own.forEach(function(p){ [p.Barcode].concat(p._extraBarcodes || []).forEach(keep); });
+    codes.forEach(keep);
+    extras.delete(group.primary);
+    const stale = [];
+    codes.forEach(function(barcode, k){
+      if(k !== group.primary && barcodeHasStock(k) && qtyForBarcode(barcode, null, false) !== 0) stale.push({ barcode: barcode, qty: qtyForBarcode(barcode, null, false), replacedBy: primary, ts: Date.now(), file: String(fileName || '') });
+    });
+    target.Barcode = primary;
+    target._extraBarcodes = Array.from(extras.values());
+    if(stale.length) target._replacedBarcodes = (target._replacedBarcodes || []).filter(function(x){ return !codes.has(keyOf(x.barcode)); }).concat(stale);
+    codes.forEach(function(barcode, k){ if(k !== group.primary) removeStockOverride(barcode); });
+    setOverrideQtyClean(primary, group.qty);
+    // A second product this import has just created for the same item is not kept.
+    customProducts = customProducts.filter(function(p){ return p === target || !(createdSLs.has(p.SL) && codes.has(keyOf(p.Barcode))); });
+  });
+  return groups.length;
+}
+
 // The old barcode stays on the item (it still scans) but no longer holds stock of its own.
 // Its last stock is kept in _replacedBarcodes; a later file listing it gives it stock again.
 function retireReplacedBarcodes(list, fileName){
@@ -5808,7 +5900,9 @@ function getAllRows(){
     const key = normalizedOverrideBarcode(row && row.Barcode);
     if(!key || !activeKeys.has(key)) return;
     if(Array.isArray(row._extraBarcodes) && row._extraBarcodes.length) carried.set(key, (carried.get(key) || []).concat(row._extraBarcodes));
-    if(!unique.has(key)) unique.set(key, row);
+    const seen = unique.get(key);
+    // The edited copy of a catalogue item is that item: it takes the catalogue row's place.
+    if(!seen || (/^EDIT-/.test(String(row.SL || '')) && !/^(EDIT|IMPORT|CUSTOM)-/.test(String(seen.SL || '')))) unique.set(key, row);
   });
   return groupBarcodesByStock(unique, carried, activeKeys);
 }
@@ -10045,6 +10139,52 @@ function moveStockOverride(oldBarcode, newBarcode, keptBarcodes){
   setOverrideQtyClean(newBarcode, qtyForBarcode(oldBarcode, null, false));
   removeStockOverride(oldBarcode);
 }
+function productHolding(barcode){
+  const key = normalizedOverrideBarcode(barcode);
+  const live = p => p && !p._hidden && p.SL !== 'HIDDEN-MARKER';
+  const main = p => live(p) && normalizedOverrideBarcode(p.Barcode) === key;
+  const extra = p => live(p) && (p._extraBarcodes || []).some(b => normalizedOverrideBarcode(b) === key);
+  const single = p => String(p.SL).indexOf('~') < 0;
+  const found = customProducts.find(p => main(p) && single(p)) || customProducts.find(p => extra(p) && single(p)) || customProducts.find(main) || customProducts.find(extra);
+  return found ? customProducts.indexOf(found) : -1;
+}
+// Figures kept per barcode from imports are shown over the product's own, so an edit must change them too.
+function applyEditedFields(barcode, f){
+  const key = normalizedOverrideBarcode(barcode);
+  const kept = productFieldOverrides[key];
+  if(!kept) return;
+  const next = Object.assign({}, kept);
+  [['Description', f.description], ['WAC', f.wac], ['Sale Date', f.saleDate], ['GRN Date', f.grnDate], ['GRN Number', f.grnNumber]].forEach(function(pair){
+    if(Object.prototype.hasOwnProperty.call(next, pair[0])) next[pair[0]] = String(pair[1] || '').trim();
+  });
+  productFieldOverrides[key] = next;
+}
+// Editing the entry of a product's other barcode changes that product; no new product is made.
+async function saveEditExtraBarcode(product, shown, f, newBarcode){
+  const oldKey = normalizedOverrideBarcode(shown.Barcode), newKey = normalizedOverrideBarcode(newBarcode);
+  const name = d => String(d || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const oldQty = qtyForBarcode(shown.Barcode, shown, false);
+  const fields = { Description: f.description.trim(), Brand: f.brand.trim(), Product: f.code.trim(), WAC: f.wac.trim(), LLC: f.llc.trim(), Party: f.party.trim(), 'Party Name': f.partyName.trim(), 'GRN Number': f.grnNumber.trim(), 'GRN Date': f.grnDate.trim(), 'Sale Date': f.saleDate.trim() };
+  if(oldKey !== newKey){
+    product._extraBarcodes = product._extraBarcodes.map(b => normalizedOverrideBarcode(b) === oldKey ? newBarcode : b);
+    moveStockOverride(shown.Barcode, newBarcode, []);
+  }
+  // A barcode with its own name is its own variant: the product's main name stays.
+  if(name(shown.Description) === name(product.Description)) Object.assign(product, fields);
+  productFieldOverrides[newKey] = Object.assign({}, productFieldOverrides[newKey] || {}, fields);
+  const newQty = parseFloat(f.stockQty);
+  if(!isNaN(newQty) && newQty >= 0){
+    recordStockMovement(newBarcode, oldQty, newQty);
+    setOverrideQtyClean(newBarcode, newQty);
+  }
+  rebuildIndex();
+  state.editingProductSL = null; state.editProductForm = null; state.selectedBrand = null;
+  updateHeaderSub(); render();
+  try{ addAuditLog('Product Edited', f.description.trim().slice(0,50) + ' (' + newBarcode + ')' + (isNaN(parseFloat(f.stockQty)) ? '' : ', stock ' + f.stockQty)); }catch(e){}
+  await saveCustomProducts();
+  await saveStockOverrides();
+  showToast(syncStatus === 'synced' ? '✓ Product updated & synced to cloud' : '✓ Saved on this device — cloud sync will retry automatically', syncStatus !== 'synced');
+}
 async function saveEditProduct(sl){
   const f = state.editProductForm;
   if(!f) return;
@@ -10063,6 +10203,13 @@ async function saveEditProduct(sl){
   const applyToTwins = qty => twins.filter(b => normExtraBcs.includes(normalizeBarcode13(b))).forEach(b => setOverrideQtyClean(b, qty));
   // Find in customProducts first (user-added)
   let idx = customProducts.findIndex(x=>x.SL===sl);
+  // A catalogue or second-barcode entry: update the product that already holds this barcode.
+  if(idx < 0 && shown) idx = productHolding(shown.Barcode);
+  const editedKey = shown ? normalizedOverrideBarcode(shown.Barcode) : '';
+  if(idx >= 0 && editedKey && normalizedOverrideBarcode(customProducts[idx].Barcode) !== editedKey && (customProducts[idx]._extraBarcodes || []).some(b => normalizedOverrideBarcode(b) === editedKey)){
+    await saveEditExtraBarcode(customProducts[idx], shown, f, normBarcode);
+    return;
+  }
   if(idx >= 0){
     const old = customProducts[idx];
     const oldBarcode = old.Barcode;
@@ -10082,6 +10229,7 @@ async function saveEditProduct(sl){
     });
     const oldQty = qtyForBarcode(oldBarcode, old, true);
     moveStockOverride(oldBarcode, normBarcode, normExtraBcs);
+    applyEditedFields(normBarcode, f);
     let newQty = parseFloat(f.stockQty);
     if(!isNaN(newQty)) newQty = newQty - extrasQty;
     if(!isNaN(newQty) && newQty >= 0){
@@ -10136,6 +10284,7 @@ async function saveEditProduct(sl){
     }
     const oldQty = effectiveQty(r);
     moveStockOverride(r.Barcode, normBarcode, normExtraBcs);
+    applyEditedFields(normBarcode, f);
     const newQty = parseFloat(f.stockQty) - extrasQty;
     if(!isNaN(newQty) && newQty >= 0){
       recordStockMovement(normBarcode, oldQty, newQty);
@@ -11290,6 +11439,7 @@ function showImportPreview(a, fileName){
       '<div style="font-size:14px;max-height:55vh;overflow:auto;">' +
       row('Rows in file', a.rows) + row('Existing products', a.existing) + row('New products', a.newProducts) +
       row('Stock will change', a.qtyChanges) + row('Stock unchanged', a.qtySame) + row('Prices will change', a.priceChanges) +
+      (!blocked && a.sameProduct ? row('Products with 2+ barcodes (shown once)', a.sameProduct) : '') +
       replacedHtml + (blocked ? '' : partyHtml) + warnHtml + problemHtml + '</div>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">' +
       '<button class="btn btn-ghost" onclick="resolveAppConfirm(false)">' + (blocked ? 'Close' : 'Cancel') + '</button>' +
@@ -11349,6 +11499,10 @@ async function handleLocalImportExcel(fileInput){
     const importPreview = analyzeImportRows(rows, priceCol);
     const barcodeSets = importBarcodeSets(rows);
     const retiredKeys = retiredBarcodeKeys();
+    const planned = findSameProductGroups(rows);
+    importPreview.sameProduct = planned.length;
+    const stockBefore = new Map(), inSameProduct = new Set(), createdSLs = new Set();
+    planned.forEach(function(g){ stockBefore.set(g.primary, productStockBefore(g)); g.codes.forEach(function(b, k){ inSameProduct.add(k); }); });
     importPreview.replaced = isFullStockImport(barcodeSets.listed) ? findReplacedBarcodes(barcodeSets, plannedBarcodeLinks(rows)) : [];
     const importBlocked = !!(importPreview.noBarcode || importPreview.dupBarcodes || importPreview.invalidQty);
     if(!(await showImportPreview(importPreview, file.name)) || importBlocked){
@@ -11439,7 +11593,7 @@ async function handleLocalImportExcel(fileInput){
           }
         }catch(e){}
         if(qty !== null){
-          if(!retiredKeys.has(normalizedOverrideBarcode(barcode))){
+          if(!retiredKeys.has(normalizedOverrideBarcode(barcode)) && !inSameProduct.has(normalizedOverrideBarcode(barcode))){
             const oldQtyForMovement = qtyForBarcode(barcode, existing[0], cleanBC(barcode) === cleanBC(existing[0].Barcode));
             recordStockMovement(barcode, oldQtyForMovement, qty, r, priorDayClosingTs);
             repairImportedSaleMovement(barcode, existing[0], qty, r);
@@ -11506,7 +11660,10 @@ async function handleLocalImportExcel(fileInput){
             "Age Days": pick(r, ['Age Days','age days']) || "0"
           };
           customProducts.push(newRow);
+          createdSLs.add(newRow.SL);
           BARCODE_INDEX.set(barcode, [newRow]);
+          // Only barcodes with a stock entry are listed, so a new item needs one from its first import.
+          setOverrideQtyClean(barcode, qty !== null ? qty : 0);
           if(mergeKey) importCodePartyMap.set(mergeKey, newRow);
           added++;
           if(qty !== null){ latestUpdatedRows++; latestUpdatedQtyTotal += qty; latestUpdatedValueTotal += latestRowValue; }
@@ -11523,7 +11680,14 @@ async function handleLocalImportExcel(fileInput){
       }
     }
 
-    // Looked up again now that the new barcodes are attached to their items.
+    // Looked up again now that the new barcodes are in the app.
+    const sameProduct = findSameProductGroups(rows);
+    mergeSameProductGroups(sameProduct, createdSLs, file.name);
+    sameProduct.forEach(function(g){
+      const before = stockBefore.get(g.primary);
+      if(before !== null && before !== undefined) recordStockMovement(g.codes.get(g.primary), before, g.qty, null, priorDayClosingTs);
+    });
+    if(sameProduct.length) rebuildIndex();
     const replacedCount = importPreview.replaceBarcodes ? retireReplacedBarcodes(findReplacedBarcodes(barcodeSets), file.name) : 0;
     if(replacedCount) rebuildIndex();
 
@@ -11543,7 +11707,7 @@ async function handleLocalImportExcel(fileInput){
     const cloudSyncCompleted = await saveBrandsState('brands-excel-import');
     rebuildIndex();
     updateHeaderSub();
-    try{ addAuditLog('Excel Import', file.name + ': ' + rows.length + ' rows, ' + updated + ' stock updates, ' + added + ' new products' + (merged > 0 ? ', ' + merged + ' merged' : '') + (replacedCount ? ', ' + replacedCount + ' barcode changes' : '') + ', ' + priceCount + ' prices' + (cloudSyncCompleted ? '' : ' (cloud upload pending)')); }catch(e){}
+    try{ addAuditLog('Excel Import', file.name + ': ' + rows.length + ' rows, ' + updated + ' stock updates, ' + added + ' new products' + (merged > 0 ? ', ' + merged + ' merged' : '') + (sameProduct.length ? ', ' + sameProduct.length + ' multi-barcode products' : '') + (replacedCount ? ', ' + replacedCount + ' barcode changes' : '') + ', ' + priceCount + ' prices' + (cloudSyncCompleted ? '' : ' (cloud upload pending)')); }catch(e){}
     let msg = `✓ Import done — ${updated} stock updates, ${added} new products`;
     if(merged > 0) msg += `, ${merged} barcodes merged into existing products`;
     if(replacedCount > 0) msg += `, ${replacedCount} changed barcodes cleaned up`;
