@@ -7673,7 +7673,8 @@ function startScanInputFocusKeeper(){
   scanInputFocusKeeper = setInterval(()=>{
     if(state.tab !== 'a7' && state.tab !== 'a4'){ stopScanInputFocusKeeper(); return; }
     const el = document.getElementById('manualBarcodeInput');
-    if(el && document.activeElement !== el) el.focus();
+    // preventScroll: taking the focus back must not drag a scrolled page to the top.
+    if(el && document.activeElement !== el) el.focus({preventScroll:true});
   }, 400);
 }
 function stopScanInputFocusKeeper(){
@@ -8226,9 +8227,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.9.3';
-const UPDATE_CHECK_VERSION = '6.9.3';
-const APP_BUILD = '246';
+const APP_VERSION = '6.9.4';
+const UPDATE_CHECK_VERSION = '6.9.4';
+const APP_BUILD = '247';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -11485,10 +11486,15 @@ function canonicalizeImportRows(rows){
     return out;
   });
 }
-// Stock is updated only from the "STOCK WITH PRICE" workbook; dates, numbers and _ or - in the name are fine.
+// Stock and prices are updated only from the "STOCK WITH PRICE" workbook. The name may also carry
+// dates, numbers, brackets, _ or -, but no other words.
 function isStockWithPriceFile(name){
-  const words = String(name || '').replace(/\.[A-Za-z]+$/, '').toUpperCase().replace(/[^A-Z]+/g, ' ').trim();
-  return /(^| )STOCK WITH PRICE( |$)/.test(words);
+  const words = String(name || '').replace(/%20/g, ' ').replace(/\.[A-Za-z]+$/, '').toUpperCase()
+    .replace(/\d+(ST|ND|RD|TH)(?![A-Z])/g, ' ')
+    .replace(/[^A-Z]+/g, ' ')
+    .replace(/\b(JAN|JANUARY|FEB|FEBRUARY|MAR|MARCH|APR|APRIL|MAY|JUN|JUNE|JUL|JULY|AUG|AUGUST|SEP|SEPT|SEPTEMBER|OCT|OCTOBER|NOV|NOVEMBER|DEC|DECEMBER)\b/g, ' ')
+    .replace(/ +/g, ' ').trim();
+  return words === 'STOCK WITH PRICE';
 }
 async function handleLocalImportExcel(fileInput){
   if(state.user && state.user.role === 'promoter'){ showToast('Not available for this account', true); if(fileInput) fileInput.value=''; return; }
@@ -14185,7 +14191,9 @@ async function handleImportData(fileInput){
 
         // Price integration - Enhanced detection
         const priceCol = Object.keys(rows[0] || {}).find(k => k.toLowerCase().includes('price'));
-        if(priceCol) {
+        const pricesAllowed = isStockWithPriceFile(file.name);
+        const priceNote = priceCol && !pricesAllowed ? ' (prices not changed)' : '';
+        if(priceCol && pricesAllowed) {
             if(!state.prices) state.prices = {};
             let count = 0;
             rows.forEach(r => {
@@ -14206,10 +14214,10 @@ async function handleImportData(fileInput){
         if(existingIdx >= 0) {
             reportObj.id = state.reports[existingIdx].id || reportCloudId(state.reports[existingIdx]);
             state.reports[existingIdx] = reportObj;
-            showToast("✓ Report updated: " + file.name);
+            showToast("✓ Report updated: " + esc(file.name) + priceNote);
         } else {
             state.reports.push(reportObj);
-            showToast("✓ New report imported");
+            showToast("✓ New report imported" + priceNote);
         }
         cacheReportRowsLocal(reportObj);
         cacheReportIndexLocal();
@@ -14221,14 +14229,14 @@ async function handleImportData(fileInput){
                 reportObj.cloudSyncPending = false;
                 cacheReportIndexLocal();
                 render();
-                showToast('✓ Excel imported and synced');
+                showToast('✓ Excel imported and synced' + priceNote);
             }else{
                 reportObj.payloadStored = false;
                 reportObj.cloudSyncPending = true;
                 cacheReportRowsLocal(reportObj);
                 cacheReportIndexLocal();
                 render();
-                showToast('✓ Excel saved locally. Cloud sync will retry when online.');
+                showToast('✓ Excel saved locally. Cloud sync will retry when online.' + priceNote);
             }
         }catch(cloudError){
             reportObj.payloadStored = false;
@@ -14236,7 +14244,7 @@ async function handleImportData(fileInput){
             cacheReportRowsLocal(reportObj);
             cacheReportIndexLocal();
             console.error('Excel cloud sync pending', cloudError);
-            showToast('✓ Excel saved locally. Cloud sync will retry when online.');
+            showToast('✓ Excel saved locally. Cloud sync will retry when online.' + priceNote);
         }
     } catch(e) {
         console.error('Excel import sync error', e);
