@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">FHL ELECTRONICS</string>
-    <string name="title_activity_main">FHL ELECTRONICS</string>
     <string name="package_name">com.abdulasif.pdtstockscanner</string>
     <string name="custom_url_scheme">com.abdulasif.pdtstockscanner</string>
     <string name="no_webview_text">This app requires a WebView to work</string>
+    <string name="w_price_title">Price check</string>
+    <string name="w_price_main">🔍 Barcode</string>
+    <string name="w_price_sub">Tap to type a code</string>
+    <string name="w_brand_desc">Brand stock</string>
+    <string name="w_category_title">Electronics / Appliances</string>
+    <string name="w_electronics">Electronics</string>
+    <string name="w_appliances">Appliances</string>
+    <string name="w_summary_title">Stock Summary</string>
+    <string name="w_quick_desc">A7, A4, Excel, Brands</string>
 </resources>

@@ -43,6 +43,23 @@ public class AndroidNativeBridge {
         this.scannerLauncher = scannerLauncher;
     }
 
+    /** Latest summary for the home screen widgets. */
+    @JavascriptInterface
+    public void updateWidgets(String json) {
+        activity.runOnUiThread(() -> com.abdulasif.pdtstockscanner.widgets.Widgets.save(activity.getApplicationContext(), json));
+    }
+
+    /** The widget tap waiting to be handled ("" when none). Returned once. */
+    @JavascriptInterface
+    public String takeWidgetAction() {
+        return activity.takeWidgetAction();
+    }
+
+    @JavascriptInterface
+    public void showKeyboard() {
+        activity.showKeyboard();
+    }
+
     /** Ensures Android 13+ notification permission is requested before price updates are posted. */
     @JavascriptInterface
     public void ensureNotificationPermission() {
@@ -205,7 +222,7 @@ public class AndroidNativeBridge {
                     }
                     Uri contentUri = FileProvider.getUriForFile(
                             activity,
-                            "com.abdulasif.pdtstockscanner.fixed.fileprovider",
+                            activity.getPackageName() + ".fixed.fileprovider",
                             file
                     );
                     Intent installIntent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
@@ -252,7 +269,7 @@ public class AndroidNativeBridge {
 
             Uri contentUri = FileProvider.getUriForFile(
                     activity,
-                    "com.abdulasif.pdtstockscanner.fixed.fileprovider",
+                    activity.getPackageName() + ".fixed.fileprovider",
                     file
             );
 

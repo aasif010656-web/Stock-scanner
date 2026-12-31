@@ -54,9 +54,78 @@
             android:exported="false"
             android:theme="@style/AppTheme.NoActionBarLaunch" />
 
+        <receiver
+            android:name=".widgets.PriceCheckWidget"
+            android:exported="false"
+            android:label="@string/w_price_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_price_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.BrandWidget"
+            android:exported="false"
+            android:label="@string/w_brand_desc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_brand_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.CategoryWidget"
+            android:exported="false"
+            android:label="@string/w_category_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_category_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.SummaryWidget"
+            android:exported="false"
+            android:label="@string/w_summary_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_summary_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.QuickWidget"
+            android:exported="false"
+            android:label="@string/w_quick_desc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_info" />
+        </receiver>
+
+        <activity
+            android:name=".widgets.BrandConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.abdulasif.pdtstockscanner.fixed.fileprovider"
+            android:authorities="${applicationId}.fixed.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

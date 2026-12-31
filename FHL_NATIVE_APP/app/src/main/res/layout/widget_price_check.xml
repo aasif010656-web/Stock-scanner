@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:padding="12dp"
+    android:background="@drawable/widget_bg">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#FFFFB15C" android:maxLines="1" android:ellipsize="end" android:text="@string/w_price_title" android:textStyle="bold"/>
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="18sp" android:textColor="#FFFFFFFF" android:maxLines="1" android:ellipsize="end" android:text="@string/w_price_main" android:textStyle="bold" android:layout_marginTop="4dp"/>
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="11sp" android:textColor="#FFB8BECC" android:maxLines="1" android:ellipsize="end" android:text="@string/w_price_sub" />
+</LinearLayout>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:padding="6dp"
+    android:background="@drawable/widget_bg">
+        <TextView android:id="@+id/w_a7" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="3dp" android:gravity="center" android:textSize="13sp" android:textStyle="bold" android:textColor="#FFFFFFFF" android:text="A7" android:background="@drawable/widget_button_bg"/>
+        <TextView android:id="@+id/w_a4" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="3dp" android:gravity="center" android:textSize="13sp" android:textStyle="bold" android:textColor="#FFFFFFFF" android:text="A4" android:background="@drawable/widget_button_bg"/>
+        <TextView android:id="@+id/w_excel" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="3dp" android:gravity="center" android:textSize="13sp" android:textStyle="bold" android:textColor="#FFFFFFFF" android:text="Excel" android:background="@drawable/widget_button_bg"/>
+        <TextView android:id="@+id/w_brands" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="3dp" android:gravity="center" android:textSize="13sp" android:textStyle="bold" android:textColor="#FFFFFFFF" android:text="Brands" android:background="@drawable/widget_button_bg"/>
+</LinearLayout>

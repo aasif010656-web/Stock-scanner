@@ -11921,8 +11921,83 @@ function render(){
       try { showToast('Unable to render this section. Please try again.', true); } catch (_) {}
     } finally {
       closeStaleTransientOverlays();
+      syncWidgets();
     }
   });
+}
+
+// ---------- Home screen widgets (Android app only) ----------
+var widgetSyncTimer = 0;
+function syncWidgets(){
+  if(!window.AndroidNative || !window.AndroidNative.updateWidgets) return;
+  runWidgetAction();
+  clearTimeout(widgetSyncTimer);
+  // Logout blanks the widgets at once; totals are heavier, so they wait until the screen is quiet.
+  if(!state.user){ window.AndroidNative.updateWidgets(JSON.stringify({loggedIn:false})); return; }
+  widgetSyncTimer = setTimeout(pushWidgetData, 1500);
+}
+function widgetStamp(ts){
+  const d = new Date(Number(ts));
+  if(!ts || isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-GB', {day:'2-digit', month:'short'}) + ' ' + d.toLocaleTimeString('en-GB', {hour:'2-digit', minute:'2-digit'});
+}
+function buildWidgetData(){
+  const admin = isAdminUser();
+  const analytics = getDashboardAnalytics();
+  const brandTotals = {};
+  const categories = {electronics:{qty:0, value:0}, home:{qty:0, value:0}};
+  getAllRows().filter(stockSummaryRowVisible).forEach(function(row){
+    const qty = Number(effectiveQty(row)) || 0;
+    const value = qty * (Number(String(row.WAC || row.Price || row['Selling Price'] || 0).replace(/,/g,'')) || 0);
+    const category = categories[stockSummaryCategory(row)];
+    category.qty += qty; category.value += value;
+    const brand = String(row.Brand || '').trim().toUpperCase();
+    if(!brand) return;
+    const total = brandTotals[brand] || (brandTotals[brand] = {qty:0, value:0});
+    total.qty += qty; total.value += value;
+  });
+  Object.keys(brandTotals).forEach(function(name){
+    const total = brandTotals[name];
+    brandTotals[name] = {qty:fmtInt(total.qty), value:admin ? fmtMoney(total.value) : ''};
+  });
+  const line = function(c){ return fmtInt(c.qty) + ' pcs' + (admin ? ' · ' + fmtMoney(c.value) : ''); };
+  return {
+    loggedIn: true,
+    totalQty: fmtInt(analytics.totalQty),
+    value: admin ? fmtMoney(analytics.stockValue) : 'Value: admin only',
+    excelAt: widgetStamp(state.latestExcelUpdate && state.latestExcelUpdate.ts),
+    electronics: line(categories.electronics),
+    appliances: line(categories.home),
+    brands: brandTotals,
+    asOf: widgetStamp(Date.now())
+  };
+}
+function pushWidgetData(){
+  // Before the stock snapshot has loaded the totals would be wrong: keep the last ones.
+  if(!state.user || !brandsCloudState.loaded) return;
+  try{ window.AndroidNative.updateWidgets(JSON.stringify(buildWidgetData())); }
+  catch(e){ console.warn('Widget update failed', e); }
+}
+function runWidgetAction(){
+  if(!state.user || !window.AndroidNative || !window.AndroidNative.takeWidgetAction) return;
+  const action = window.AndroidNative.takeWidgetAction();
+  if(!action) return;
+  if(action === 'a7') openA7();
+  else if(action === 'a4') openA4();
+  else if(action === 'excel') openCreateExcel();
+  else if(action === 'brands') setTab('brands');
+  else setTab('scan');
+  if(action === 'scan') focusScanBoxForWidget(0);
+}
+function focusScanBoxForWidget(tries){
+  // Wait for the start-up screen to leave, otherwise the keyboard opens behind it.
+  const box = document.getElementById('manualBarcodeInput');
+  if(document.getElementById('bootSplash') || !box || state.tab !== 'scan'){
+    if(tries < 60) setTimeout(function(){ focusScanBoxForWidget(tries + 1); }, 200);
+    return;
+  }
+  box.focus();
+  if(window.AndroidNative.showKeyboard) window.AndroidNative.showKeyboard();
 }
 function renderNow(){
   const c = document.getElementById('content');

@@ -15,6 +15,7 @@ import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -33,6 +34,7 @@ import androidx.webkit.WebViewAssetLoader;
 
 import com.abdulasif.pdtstockscanner.bridge.AndroidNativeBridge;
 import com.abdulasif.pdtstockscanner.bridge.UpdateBridge;
+import com.abdulasif.pdtstockscanner.widgets.Widgets;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -54,6 +56,7 @@ public class MainActivity extends AppCompatActivity {
     private UpdateBridge updateBridge;
     private long lastExitBackPressAt = 0L;
     private static final long EXIT_BACK_PRESS_WINDOW_MS = 2000L;
+    private volatile String widgetAction = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -108,9 +111,45 @@ public class MainActivity extends AppCompatActivity {
         updateBridge = new UpdateBridge(this);
         webView.addJavascriptInterface(updateBridge, "UpdateBridge");
 
+        readWidgetAction(getIntent());
+
         // Load the app from assets
         String htmlPath = "file:///android_asset/public/index.html";
         webView.loadUrl(htmlPath);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        readWidgetAction(intent);
+        if (webView != null && !widgetAction.isEmpty()) {
+            webView.evaluateJavascript("window.runWidgetAction && window.runWidgetAction();", null);
+        }
+    }
+
+    private void readWidgetAction(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getStringExtra(Widgets.EXTRA_ACTION);
+        // Re-opening from the recent apps list must not repeat an old widget tap.
+        boolean fromRecents = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        if (action != null && !fromRecents) widgetAction = action;
+        intent.removeExtra(Widgets.EXTRA_ACTION);
+    }
+
+    public synchronized String takeWidgetAction() {
+        String action = widgetAction;
+        widgetAction = "";
+        return action;
+    }
+
+    public void showKeyboard() {
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            webView.requestFocus();
+            InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (keyboard != null) keyboard.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+        });
     }
 
     @SuppressLint("SetJavaScriptEnabled")

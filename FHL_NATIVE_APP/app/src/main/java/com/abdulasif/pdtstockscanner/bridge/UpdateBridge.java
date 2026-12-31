@@ -239,7 +239,7 @@ public class UpdateBridge {
                     }
                     Uri contentUri = FileProvider.getUriForFile(
                             activity,
-                            "com.abdulasif.pdtstockscanner.fixed.fileprovider",
+                            activity.getPackageName() + ".fixed.fileprovider",
                             file
                     );
                     Intent installIntent = new Intent(Intent.ACTION_INSTALL_PACKAGE);
