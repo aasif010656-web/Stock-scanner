@@ -102,7 +102,7 @@ function fhlBackendName(){ try{ return localStorage.getItem('fhl_backend') === '
 })();
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 html,body,#app{ background-color:#0B0D14; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
 button,a,.card,.ios-row,.ios-group,.bento-tile,.modal-overlay,.nav-item{ -webkit-user-select:none; user-select:none; }
@@ -6050,12 +6050,6 @@ function cacheScanLogLocal(){
 }
 let storageReady = false;
 
-// Build the initial lookup only after offline cache-backed variables exist.
-// When navigator.onLine is false, getAuthoritativeBrandsRowKeys() reads the
-// cached stock overrides; running this before the let declaration caused an
-// offline-only startup ReferenceError and a black WebView screen.
-rebuildIndex();
-
 // ---------- Firebase (cross-device cloud sync) ----------
 const firebaseConfig = {
   apiKey: "AIzaSyAuk5aUdb_IzGXOu01I78h8OhCqAlBTHDA",
@@ -8232,9 +8226,9 @@ function getStoredDeviceName(){
 // ---------- State ----------
 // Single source of truth for the app version — used in the title, header, and the
 // in-app update checker, so they can never drift out of sync with each other again.
-const APP_VERSION = '6.9.2';
-const UPDATE_CHECK_VERSION = '6.9.2';
-const APP_BUILD = '245';
+const APP_VERSION = '6.9.3';
+const UPDATE_CHECK_VERSION = '6.9.3';
+const APP_BUILD = '246';
 const APP_NAME = 'FHL ELECTRONICS';
 const TAB_TITLES = { scan:'Scan', brands:'Brands', aging:'Ageing', data:'Data', log:'Log', settings:'Settings', a7:'A7', a4:'A4', createExcel:'EXCEL' };
 function updateActiveTabTitle(tab){
@@ -8248,11 +8242,16 @@ function purgeStaleRuntimeCache(){
     const previous = localStorage.getItem(key);
     localStorage.setItem(key, APP_BUILD);
     if(previous && String(previous) !== String(APP_BUILD) && window.caches){
-      caches.keys().then(keys => Promise.all(keys.map(cacheName => caches.delete(cacheName)))).catch(()=>{});
+      // The service worker removes its own old caches; its current one must stay for offline use.
+      caches.keys().then(keys => Promise.all(keys.filter(k => k.indexOf('fhl-electronics-') !== 0).map(cacheName => caches.delete(cacheName)))).catch(()=>{});
     }
   }catch(e){}
 }
 purgeStaleRuntimeCache();
+// Website only: keeps a copy of the app so it opens offline. The APK loads from its own files.
+if('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
+  navigator.serviceWorker.register('/sw.js').catch(()=>{});
+}
 window.__FHL_RUNTIME_DIAGNOSTICS__ = function(){
   let cachedBuild = '';
   try{ cachedBuild = localStorage.getItem('fhl-runtime-build') || ''; }catch(e){}
@@ -8395,6 +8394,11 @@ let state = {
   prices: JSON.parse(localStorage.getItem('app-prices') || '{}'),
   _confirmRequest: null,
 };
+
+// The first lookup is built here: it needs both the cached stock and `state` (prices).
+// Offline it reads the cached stock straight away, so running it any earlier stops
+// the whole script at startup and leaves a blank screen.
+rebuildIndex();
 
 function setGlassBlur(v) {
   state.glassBlur = parseInt(v);
@@ -9437,30 +9441,41 @@ function getBarcodeNumberSuggestions(partial){
 
 function updateBarcodeSuggestions(val){
   const v = val.trim();
-  // Save current input value to state so render() can restore it
+  // Kept so a background redraw puts the typed text back.
   state.manualInput = val;
-  const restoreManualScanFocus = function(){
-    setTimeout(function(){
-      const input = document.getElementById('manualBarcodeInput');
-      if(input && state.tab === 'scan'){
-        input.value = state.manualInput || val;
-        input.focus();
-        try{ input.setSelectionRange(input.value.length, input.value.length); }catch(e){}
-      }
-    }, 0);
-  };
-  // Show suggestions for any input >= 2 chars
-  if(!v || v.length < 2){
-    state.barcodeSuggestions = []; state.showSuggestions = false;
-    render(); restoreManualScanFocus(); return;
-  }
-  const suggestions = getBarcodeNumberSuggestions(v);
+  const suggestions = v.length >= 2 ? getBarcodeNumberSuggestions(v) : [];
   state.barcodeSuggestions = suggestions;
   state.showSuggestions = suggestions.length > 0;
-  render();
-  // render() rebuilds the legacy screen HTML. Restore focus and caret after
-  // suggestion updates so typing does not stop after the first few characters.
-  restoreManualScanFocus();
+  // Only the list under the box changes; redrawing the screen would replace the box being typed in.
+  const wrap = document.getElementById('barcodeSuggestWrap');
+  if(!wrap){ render(); return; }
+  wrap.innerHTML = renderBarcodeSuggestionsHTML();
+  showSearchClear('manualClear', val);
+}
+function renderBarcodeSuggestionsHTML(){
+  if(!state.showSuggestions || !state.barcodeSuggestions.length) return '';
+  let html = '<div class="barcode-suggestions">';
+  html += '<div class="suggestions-label">Matching products — tap to select:</div>';
+  state.barcodeSuggestions.forEach(r=>{
+    const bc = esc(r.Barcode||'');
+    const desc = esc((r.Description||'').slice(0,50));
+    const brand = esc(r.Brand||'OTHERS / UNBRANDED');
+    html += '<div class="suggestion-item" onclick="selectBarcodeSuggestion(\'' + jsq(bc) + '\')">'
+      + '<span class="suggestion-barcode">' + bc + '</span>'
+      + '<span class="suggestion-desc">' + desc + '</span>'
+      + '<span class="suggestion-brand">' + brand + '</span>'
+      + '</div>';
+  });
+  return html + '</div>';
+}
+function showSearchClear(id, value){
+  const el = document.getElementById(id);
+  if(el) el.style.display = value ? '' : 'none';
+}
+function clearManualSearch(){
+  const input = document.getElementById('manualBarcodeInput');
+  if(input){ input.value = ''; input.focus(); }
+  updateBarcodeSuggestions('');
 }
 
 function selectBarcodeSuggestion(barcode){
@@ -11470,11 +11485,21 @@ function canonicalizeImportRows(rows){
     return out;
   });
 }
+// Stock is updated only from the "STOCK WITH PRICE" workbook; dates, numbers and _ or - in the name are fine.
+function isStockWithPriceFile(name){
+  const words = String(name || '').replace(/\.[A-Za-z]+$/, '').toUpperCase().replace(/[^A-Z]+/g, ' ').trim();
+  return /(^| )STOCK WITH PRICE( |$)/.test(words);
+}
 async function handleLocalImportExcel(fileInput){
   if(state.user && state.user.role === 'promoter'){ showToast('Not available for this account', true); if(fileInput) fileInput.value=''; return; }
   if(state.importProgress && state.importProgress.active){ showToast('Brands Excel import is already running'); if(fileInput) fileInput.value=''; return; }
   const file = fileInput.files && fileInput.files[0];
   if(!file) return;
+  if(!isStockWithPriceFile(file.name)){
+    showToast('Only the STOCK WITH PRICE Excel can update stock. Selected: ' + esc(file.name), true);
+    fileInput.value = '';
+    return;
+  }
   try{
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array' });
@@ -11901,6 +11926,8 @@ function renderNow(){
     if(bn) bn.style.display = 'none';
     const hdr = document.getElementById('appHeader');
     if(hdr) hdr.style.display = 'none';
+    // Already showing the login form: rebuilding it would wipe what is being typed.
+    if(c.querySelector('.auth-screen')) return;
     const rememberedUser = localStorage.getItem('app-remembered-username') || '';
     const remembered = localStorage.getItem('app-remember-me') === '1';
     c.innerHTML = `<div class="auth-screen">
@@ -11959,6 +11986,9 @@ function renderNow(){
   const focusedId = (activeEl && activeEl.id && (activeEl.tagName==='INPUT'||activeEl.tagName==='TEXTAREA')) ? activeEl.id : null;
   const savedSelStart = focusedId ? activeEl.selectionStart : null;
   const savedSelEnd = focusedId ? activeEl.selectionEnd : null;
+  // Focusing a box that is scrolled out of view drags the page back to it, so leave that one alone.
+  const focusedBox = focusedId ? activeEl.getBoundingClientRect() : null;
+  const focusedOnScreen = !!focusedBox && focusedBox.bottom > 0 && focusedBox.top < window.innerHeight;
   if(state.tab==='scan') c.innerHTML = renderScan();
   else if(state.tab==='aging') c.innerHTML = renderAging();
   else if(state.tab==='data') c.innerHTML = renderData();
@@ -11994,10 +12024,11 @@ function renderNow(){
   hydrateLucideIcons(document);
   replaceVisibleEmojiIcons(c);
   // Restore focus to the previously focused input to keep keyboard open
-  if(focusedId){
+  // The scan box is always refocused: a hardware scanner types into it.
+  if(focusedId && (focusedOnScreen || state.tab === 'scan')){
     const newInput = document.getElementById(focusedId);
     if(newInput){
-      newInput.focus();
+      newInput.focus({preventScroll:true});
       try{ newInput.setSelectionRange(savedSelStart, savedSelEnd); }catch(e){}
     }
   }
@@ -12080,23 +12111,9 @@ function renderScan(){
   html += '<div class="divider-label">Type barcode or article code</div>';
   html += '<div class="search-wrap" style="position:relative;">';
   html += '<input type="tel" inputmode="numeric" pattern="[0-9]*" id="manualBarcodeInput" class="compact-barcode-input" placeholder="Barcode / Article Code" value="' + esc(state.manualInput) + '" autocomplete="off" enterkeyhint="done" style="font-family:monospace;padding-left:12px;" />';
-  if(state.manualInput) html += '<div class="search-clear" onclick="state.manualInput=\'\';render();setTimeout(()=>{const inp=document.getElementById(\'manualBarcodeInput\'); if(inp){inp.value=\'\';inp.focus();}},50);">✕</div>';
+  html += '<div class="search-clear" id="manualClear" onclick="clearManualSearch()"' + (state.manualInput ? '' : ' style="display:none"') + '>✕</div>';
   html += '</div>';
-  if(state.showSuggestions && state.barcodeSuggestions.length > 0){
-    html += '<div class="barcode-suggestions">';
-    html += '<div class="suggestions-label">Matching products — tap to select:</div>';
-    state.barcodeSuggestions.forEach(r=>{
-      const bc = esc(r.Barcode||'');
-      const desc = esc((r.Description||'').slice(0,50));
-      const brand = esc(r.Brand||'OTHERS / UNBRANDED');
-      html += '<div class="suggestion-item" onclick="selectBarcodeSuggestion(\'' + jsq(bc) + '\')">'
-        + '<span class="suggestion-barcode">' + bc + '</span>'
-        + '<span class="suggestion-desc">' + desc + '</span>'
-        + '<span class="suggestion-brand">' + brand + '</span>'
-        + '</div>';
-    });
-    html += '</div>';
-  }
+  html += '<div id="barcodeSuggestWrap">' + renderBarcodeSuggestionsHTML() + '</div>';
 
   if(state.notFoundCode){
     html += '<div class="notfound" style="margin-bottom:10px;">❌ Barcode <b>' + esc(state.notFoundCode) + '</b> not found.</div>';
@@ -13291,7 +13308,7 @@ function renderBrands(){
     html += '<div><div style="font-weight:700;font-size:15px;">' + titleLabel + esc(bd.label) + '</div>';
     html += '<div style="font-size:11.5px;color:var(--muted);">' + bd.count + ' products · qty ' + fmtInt(bd.totalQty) + ' · value ' + fmtMoney(bd.totalValue) + '</div></div></div>';
     html += '<div class="search-wrap" style="position:relative;"><input type="text" id="productQueryInput" value="' + esc(state.productQuery) + '" oninput="setProductQuery(this.value)" placeholder="Search product / barcode..." />';
-    if(state.productQuery) html += '<div class="search-clear" onclick="state.productQuery=\'\';refreshBrandResults();document.getElementById(\'productQueryInput\').value=\'\';">✕</div>';
+    html += '<div class="search-clear" id="productClear" onclick="clearProductQuery()"' + (state.productQuery ? '' : ' style="display:none"') + '>✕</div>';
     html += '</div>';
     const prodSortLabels = { az: 'A-Z', qty_desc: 'Stock ↓', qty_asc: 'Stock ↑' };
     html += '<div class="sort-row" style="margin-top:4px;">';
@@ -13312,10 +13329,11 @@ function renderBrands(){
   }
 
   html += '<div class="search-wrap" style="position:relative;"><input type="text" id="brandQueryInput" value="' + esc(state.brandQuery) + '" oninput="setBrandQuery(this.value)" placeholder="Search 4,150 products: name, barcode or model..." />';
-  if(state.brandQuery) html += '<div class="search-clear" onclick="state.brandQuery=\'\';document.getElementById(\'brandQueryInput\').value=\'\';refreshBrandResults();">✕</div>';
+  html += '<div class="search-clear" id="brandClear" onclick="clearBrandQuery()"' + (state.brandQuery ? '' : ' style="display:none"') + '>✕</div>';
   html += '</div>';
 
-  if(!state.brandQuery.trim()){
+  {
+    html += '<div id="brandSortWrap"' + (state.brandQuery.trim() ? ' style="display:none"' : '') + '>';
     const sd = state.brandSortDesc || {};
     const arrow = m => state.brandSort === m ? (sd[m] ? ' ↓' : ' ↑') : ' ↕';
     const sb = (m, label) => '<button class="sort-btn' + (state.brandSort === m ? ' active' : '') + '" onclick="setBrandSort(\'' + jsq(m) + '\')">' + label + arrow(m) + '</button>';
@@ -13329,6 +13347,7 @@ function renderBrands(){
       const opt = (code, label, on) => '<div onclick="pickBrandParty(\'' + jsq(code) + '\')" style="padding:11px 12px;border-bottom:1px solid var(--ui-border,#262B3B);cursor:pointer;' + (on ? 'font-weight:800;color:var(--accent,#6C7DFF);' : '') + '">' + esc(label) + '</div>';
       html += '<div style="max-height:46vh;overflow:auto;border:1px solid var(--ui-border,#262B3B);border-radius:12px;margin:6px 0 4px;background:var(--panel,#1B1F2C);">' + opt('', 'All parties', !state.brandPartyFilter) + codes.map(c => opt(c, c + (names[c] ? ' · ' + names[c] : ''), state.brandPartyFilter === c)).join('') + '</div>';
     }
+    html += '</div>';
   }
   html += '<div id="brandResultsWrap">' + renderBrandMainResultsHTML() + '</div>';
   return html;
@@ -13340,19 +13359,32 @@ function debounceRender(key, wait){
   _debounceTimers[key] = setTimeout(()=>{ render(); }, wait || 250);
 }
 function setBrandQuery(v){
-  const wasEmpty = !state.brandQuery.trim();
   state.brandQuery=v;
-  const isEmpty = !state.brandQuery.trim();
-  if(wasEmpty !== isEmpty){ debounceRender('brandQuery'); }
-  else { if(_debounceTimers.brandQuery) clearTimeout(_debounceTimers.brandQuery); _debounceTimers.brandQuery = setTimeout(refreshBrandResults, 120); }
+  showSearchClear('brandClear', v);
+  // Sort and party buttons apply to the brand list only, not to search results.
+  const sortWrap = document.getElementById('brandSortWrap');
+  if(sortWrap) sortWrap.style.display = v.trim() ? 'none' : '';
+  if(_debounceTimers.brandQuery) clearTimeout(_debounceTimers.brandQuery);
+  _debounceTimers.brandQuery = setTimeout(refreshBrandResults, 120);
+}
+function clearBrandQuery(){
+  const input = document.getElementById('brandQueryInput');
+  if(input) input.value = '';
+  setBrandQuery('');
 }
 function setBrandPartyFilter(v){
   state.brandPartyFilter=v;
   if(_debounceTimers.brandPartyFilter) clearTimeout(_debounceTimers.brandPartyFilter);
   _debounceTimers.brandPartyFilter = setTimeout(refreshBrandResults, 120);
 }
+function clearProductQuery(){
+  const input = document.getElementById('productQueryInput');
+  if(input) input.value = '';
+  setProductQuery('');
+}
 function setProductQuery(v){
   state.productQuery=v;
+  showSearchClear('productClear', v);
   if(_debounceTimers.productQuery) clearTimeout(_debounceTimers.productQuery);
   _debounceTimers.productQuery = setTimeout(refreshBrandResults, 120);
 }
@@ -14434,7 +14466,9 @@ function wireEvents(){
       // as 0 will be submitted immediately.
       if((e.key === 'Enter' || e.key === 'Go') && state.tab === 'scan') submitManualScanInput(mi, true);
     });
-    mi.addEventListener('change', ()=>submitManualScanInput(mi));
+    // Full barcodes only: the box now stays in place while typing, and a half-typed code must not
+    // be looked up just because focus moved to a suggestion.
+    mi.addEventListener('change', ()=>{ if(/^\d{12,13}$/.test(normalizeScannedBarcode(mi.value))) submitManualScanInput(mi); });
     mi.addEventListener('blur', ()=>{
       // Only submit complete numeric barcodes on blur; article-code suggestions
       // must remain available while the user moves focus around the screen.
@@ -14456,7 +14490,7 @@ function wireEvents(){
       }
 
       const v = normalizeScannedBarcode(mi.value.trim());
-      if(!v){ state.barcodeSuggestions=[]; state.showSuggestions=false; state.manualInput=''; render(); return; }
+      if(!v){ updateBarcodeSuggestions(''); return; }
 
       const is13Digit = /^\d{13}$/.test(v);
 
