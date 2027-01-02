@@ -786,6 +786,50 @@ body.theme-frosted .header,body.theme-frosted .nav,body.theme-frosted .bottom-na
 .bottom-nav#bottomNav{background:rgba(255,255,255,.09)!important;border:1px solid rgba(255,255,255,.22)!important;border-radius:999px!important;box-shadow:0 8px 24px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.22)!important;backdrop-filter:blur(22px) saturate(180%)!important;-webkit-backdrop-filter:blur(22px) saturate(180%)!important;}
 body.has-wp.wp-dark .bottom-nav#bottomNav{background:rgba(255,255,255,.38)!important;border-color:rgba(255,255,255,.75)!important;}
 .card.aging-card{padding:0!important;}
+
+/* ================= UI design test (layered on top; themes and wallpaper still apply) ================= */
+/* 1 frontend-design: shop-floor look. Grand Hyper yellow is the action colour on the default theme. */
+body.theme-frosted:not(.has-wp){--accent:#FFC43D;--accent-contrast:#17130A;--ui-accent-text:#17130A;--accent-dim:rgba(255,196,61,.14);--ui-accent-border:transparent;}
+.stock-sum{position:relative;overflow:hidden;}
+.card.stock-sum::after{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;background:linear-gradient(#E5322D,#FFC43D);}
+.stock-sum-main{grid-template-columns:1fr;gap:10px;}
+.stock-sum-main>div:first-child b{font-size:44px;letter-spacing:-1.5px;line-height:1;}
+.stock-sum-main>div+div{display:flex;align-items:baseline;justify-content:space-between;}
+.stock-sum-main>div+div b{font-size:22px;}
+.stock-split{display:flex;gap:3px;height:8px;margin:14px 0 8px;}
+.stock-split i{display:block;border-radius:4px;background:#FFC43D;min-width:4px;}
+.stock-split i+i{background:#E5322D;}
+.stock-legend{display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:12px;color:var(--muted);}
+.stock-legend b{display:block;font-size:15px;color:var(--text);}
+.stock-legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:#FFC43D;margin-right:6px;}
+.stock-legend span+span::before{background:#E5322D;}
+/* 2 ui-ux-pro-max: touch size, readable small text, visible focus. */
+.stock-sum-refresh{width:44px;height:44px;min-height:44px!important;}
+.sort-btn{min-height:40px;padding:8px 14px;}
+.qty-stepper button{width:48px;height:48px;}
+#manualBarcodeInput{min-height:56px;font-size:18px;}
+.detail-label{font-size:11.5px;color:var(--muted);}
+.detail-value{font-size:14px;}
+button:focus-visible,input:focus-visible,select:focus-visible,[onclick]:focus-visible{outline:3px solid var(--accent)!important;outline-offset:2px;}
+.nav-buttons button{flex:0 1 52px!important;width:52px!important;min-width:0!important;height:52px!important;min-height:52px!important;flex-direction:column!important;gap:2px!important;border-radius:18px!important;}
+.nav-buttons button .nav-icon{height:24px!important;}
+.nav-label{display:block!important;font-size:10px;font-weight:600;line-height:1.1;white-space:nowrap;}
+/* 3 taste: less gloss and glow, one clear primary action. */
+body.theme-frosted:not(.has-wp){--ui-panel:rgba(255,255,255,.065);--ui-border:rgba(255,255,255,.12);--ui-shadow:0 10px 24px rgba(0,0,0,.24);--ui-blur:20px;--ui-radius:20px;--ui-control-radius:14px;}
+body.theme-frosted .card:before,body.theme-frosted .ios-group:before{display:none;}
+.nav-buttons button.active,.btn-accent{box-shadow:none!important;}
+.scan-tools .btn-accent{background:var(--ui-ghost-bg,rgba(255,255,255,.07))!important;color:var(--text)!important;border:1px solid var(--ui-border)!important;}
+.auth-glass{animation:none!important;}
+.auth-glow,.circuit-bg{opacity:.22!important;}
+/* 4 impeccable: numbers that line up, one spacing rhythm. */
+.stock-sum,.detail-value,.brand-card,.qty-stepper input{font-variant-numeric:tabular-nums;}
+.card,.form-card{--ui-card-pad:16px;}
+.stock-sum-head{margin-bottom:4px;}
+.detail-grid{gap:12px 16px;}
+.product-title{font-size:17px;margin-bottom:10px;}
+/* 5 unslop: sentence case, no spaced-out capitals. */
+.stock-sum-title,.divider-label,.detail-label,.ios-section-title,.field-label{text-transform:none!important;letter-spacing:0!important;}
+.stock-sum-title,.divider-label{font-size:14px;font-weight:700;}
 </style>
 </head>
 <body>
@@ -918,12 +962,12 @@ body.has-wp.wp-dark .bottom-nav#bottomNav{background:rgba(255,255,255,.38)!impor
 <div class="bottom-nav" id="bottomNav" style="display:none;">
   <div class="nav-credit"></div>
   <div class="nav-buttons">
-    <button id="navScan" class="active" onclick="setTab('scan', false, true)" aria-label="Scan" title="Scan"><span class="nav-icon" data-lucide="scan-line" aria-hidden="true"></span></button>
-    <button id="navBrands" onclick="setTab('brands', false, true)" aria-label="Brands" title="Brands"><span class="nav-icon" data-lucide="tags" aria-hidden="true"></span></button>
-    <button id="navAging" onclick="setTab('aging', false, true)" aria-label="Aging" title="Aging"><span class="nav-icon" data-lucide="clock-3" aria-hidden="true"></span></button>
-    <button id="navData" onclick="setTab('data', false, true)" aria-label="Data" title="Data"><span class="nav-icon" data-lucide="file-spreadsheet" aria-hidden="true"></span></button>
-    <button id="navLog" onclick="setTab('log', false, true)" aria-label="Log" title="Log"><span class="nav-icon" data-lucide="clipboard-list" aria-hidden="true"></span></button>
-    <button id="navSettings" onclick="setTab('settings', false, true)" aria-label="Settings" title="Settings"><span class="nav-icon" data-lucide="settings-2" aria-hidden="true"></span></button>
+    <button id="navScan" class="active" onclick="setTab('scan', false, true)" aria-label="Scan" title="Scan"><span class="nav-icon" data-lucide="scan-line" aria-hidden="true"></span><span class="nav-label">Scan</span></button>
+    <button id="navBrands" onclick="setTab('brands', false, true)" aria-label="Brands" title="Brands"><span class="nav-icon" data-lucide="tags" aria-hidden="true"></span><span class="nav-label">Brands</span></button>
+    <button id="navAging" onclick="setTab('aging', false, true)" aria-label="Aging" title="Aging"><span class="nav-icon" data-lucide="clock-3" aria-hidden="true"></span><span class="nav-label">Aging</span></button>
+    <button id="navData" onclick="setTab('data', false, true)" aria-label="Data" title="Data"><span class="nav-icon" data-lucide="file-spreadsheet" aria-hidden="true"></span><span class="nav-label">Data</span></button>
+    <button id="navLog" onclick="setTab('log', false, true)" aria-label="Log" title="Log"><span class="nav-icon" data-lucide="clipboard-list" aria-hidden="true"></span><span class="nav-label">Log</span></button>
+    <button id="navSettings" onclick="setTab('settings', false, true)" aria-label="Settings" title="Settings"><span class="nav-icon" data-lucide="settings-2" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
   </div>
 </div>
 
@@ -11940,7 +11984,7 @@ function renderNow(){
       <div class="auth-glass">
         <img class="auth-logo" src="icon-512.png" alt="Grand Hyper Electronics logo" onerror="this.onerror=null;this.alt='FHL ELECTRONICS';this.style.display='none';this.parentElement.setAttribute('data-logo-fallback','FHL');" />
         <h2 class="auth-title">Login</h2>
-        <p class="auth-subtitle">Welcome back, please login to your account</p>
+        <p class="auth-subtitle">Grand Hyper Fahaheel stock</p>
         <div class="auth-field">
           <input type="text" id="loginUser" placeholder="User Name" value="${esc(rememberedUser)}" autocapitalize="none" autocomplete="username" />
           <span class="auth-icon" data-lucide="user-round" aria-hidden="true"></span>
@@ -12104,8 +12148,10 @@ function renderScan(){
   html += '<div class="card stock-sum" style="margin-bottom:12px;">'
     + '<div class="stock-sum-head"><span class="stock-sum-title">Stock Summary</span><button class="stock-sum-refresh" aria-label="Refresh stock" onclick="refreshStockNow()"' + (state._stockRefreshRunning ? ' disabled' : '') + '>' + (state._stockRefreshRunning ? '…' : '↻') + '</button></div>'
     + '<div class="stock-sum-main"><div><small>Total stock</small><b>' + fmtInt(analytics.totalQty) + '<i> pcs</i></b></div><div><small>Value (cost)</small><b>' + esc(fmtMoney(analytics.stockValue)) + '</b></div></div>'
-    + '<div class="stock-sum-sub"><span>Products <b>' + fmtInt(analytics.productCount) + '</b></span><span>Brands <b>' + fmtInt(analytics.brandCount) + '</b></span><span>Appliances <b>' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span><span>Electronics <b>' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span></div>'
-    + '<div class="stock-sum-sync">' + syncBadge() + '</div></div>';
+    + '<div class="stock-split" aria-hidden="true"><i style="flex:' + Math.max(0, analytics.electronicsValue) + '"></i><i style="flex:' + Math.max(0, analytics.homeAppliancesValue) + '"></i></div>'
+    + '<div class="stock-legend"><span>Electronics<b>' + esc(fmtMoney(analytics.electronicsValue)) + '</b></span><span>Appliances<b>' + esc(fmtMoney(analytics.homeAppliancesValue)) + '</b></span></div>'
+    + '<div class="stock-sum-sub"><span>Products <b>' + fmtInt(analytics.productCount) + '</b></span><span>Brands <b>' + fmtInt(analytics.brandCount) + '</b></span></div>'
+    + '<div class="stock-sum-sync">' + syncBadge().replace(/^ · /, '') + '</div></div>';
   if(state.lastAction){
     html += '<div class="btn-row" style="margin-bottom:10px;">';
     html += '<button class="btn btn-ghost" onclick="undoLastSave()">↩ Undo Last Save</button>';
@@ -12251,7 +12297,7 @@ function renderScan(){
   }
 
   if(!state.matchedRow && !state.multiMatches && !state.notFoundCode && !state.addProductOpen){
-    html += '<div class="empty">Scan a barcode or type it and press Enter.<br/>Using an external scanner gun? Just focus this input box and scan.</div>';
+    html += '<div class="empty">Scan, or type a code and press Enter.<br/>A scanner gun types into the box above.</div>';
   }
 
   // Last 5 scans preview
@@ -12267,7 +12313,7 @@ function renderScan(){
   }
   // Quick-action tools row (A7, A4, and EXCEL)
   const isPromoterScanTools = state.user && state.user.role === 'promoter';
-  html += '<div class="btn-row" style="margin-top:18px;gap:10px;">';
+  html += '<div class="btn-row scan-tools" style="margin-top:18px;gap:10px;">';
   html += '<button class="btn btn-accent" style="flex:1;padding:14px;font-weight:800;font-size:15px;border-radius:12px;" onclick="openA7()">🏷️ A7</button>';
   html += '<button class="btn btn-accent" style="flex:1;padding:14px;font-weight:800;font-size:15px;border-radius:12px;" onclick="openA4()">📄 A4</button>';
   if(!isPromoterScanTools){

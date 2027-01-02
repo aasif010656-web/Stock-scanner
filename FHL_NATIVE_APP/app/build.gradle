@@ -29,7 +29,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Test build: installs beside the real app, so nothing on the phone is replaced.
+            applicationIdSuffix ".uitest"
+            versionNameSuffix "-uitest"
+            resValue "string", "app_name", "FHL TEST UI"
+            resValue "string", "title_activity_main", "FHL TEST UI"
+        }
         release {
+            resValue "string", "app_name", "FHL ELECTRONICS"
+            resValue "string", "title_activity_main", "FHL ELECTRONICS"
             minifyEnabled false
             if (System.getenv('ANDROID_KEYSTORE_PATH')) {
                 signingConfig signingConfigs.release

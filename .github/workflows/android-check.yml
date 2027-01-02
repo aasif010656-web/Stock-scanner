@@ -1,0 +1,54 @@
+name: Android test build
+
+# Builds a side-by-side "FHL TEST UI" APK for feature branches. No secrets, no release.
+on:
+  push:
+    branches: ['feat/**']
+    paths: ['FHL_NATIVE_APP/**', '.github/workflows/android-check.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vendor offline JS libraries
+        shell: bash
+        run: |
+          set -e
+          D=FHL_NATIVE_APP/app/src/main/assets/public/js
+          [ -s $D/jspdf.umd.min.js ] || curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js -o $D/jspdf.umd.min.js
+          [ -s $D/JsBarcode.all.min.js ] || curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js -o $D/JsBarcode.all.min.js
+          [ -s $D/jszip.min.js ] || curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js -o $D/jszip.min.js
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android platform and build tools
+        run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build test APK
+        working-directory: FHL_NATIVE_APP
+        run: |
+          chmod +x ./gradlew
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            sleep $((attempt * 45))
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fhl-test-apk
+          path: FHL_NATIVE_APP/app/build/outputs/apk/debug/*.apk
